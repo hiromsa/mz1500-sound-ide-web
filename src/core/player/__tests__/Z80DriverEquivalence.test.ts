@@ -63,7 +63,9 @@ function compareChips(
     diffs.push(`frame ${frame}: BEEP gate ${expected.beep.isGateOn} != ${actual.beep.isGateOn}`);
   }
 
-  // YM2151 の書き込み済み全レジスタ (0x00-0xFF) を比較する
+  // YM2151 の全レジスタ (0x00-0xFF) を比較する。
+  // $08 (KEYON) は全8ch共有のライトオンリーコマンドポートのため、ch順の最終書込値ではなく
+  // 各チャンネルの実際の KeyOn 状態 (0..7) と書込有無で等価性を判定する。
   for (let reg = 0; reg < 0x100; reg++) {
     const expectedValue = expected.fm.tryGetRegister(reg);
     const actualValue = actual.fm.tryGetRegister(reg);
@@ -71,6 +73,14 @@ function compareChips(
       diffs.push(
         `frame ${frame}: FM reg ${reg.toString(16)}h written ${expectedValue !== null} != ${actualValue !== null}`,
       );
+    } else if (reg === 0x08) {
+      for (let ch = 0; ch < 8; ch++) {
+        if (expected.fm.isKeyOn(ch) !== actual.fm.isKeyOn(ch)) {
+          diffs.push(
+            `frame ${frame}: FM ch${ch} keyOn ${expected.fm.isKeyOn(ch)} != ${actual.fm.isKeyOn(ch)}`,
+          );
+        }
+      }
     } else if (expectedValue !== null && actualValue !== null && expectedValue.value !== actualValue.value) {
       diffs.push(`frame ${frame}: FM reg ${reg.toString(16)}h ${expectedValue.value} != ${actualValue.value}`);
     }

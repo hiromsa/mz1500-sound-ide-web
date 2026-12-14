@@ -60,8 +60,41 @@ CB_PENV         equ     0xB053          ; ピッチエンベロープテーブ�
 CB_PCNT         equ     0xB055          ; ピッチエンベロープエントリ数
 CB_FM           equ     0xB056          ; FM 音色テーブル絶対アドレス (16bit)
 CB_FMCNT        equ     0xB058          ; FM 音色エントリ数
-CH_BLOCKS       equ     0xB060          ; 17ch チャンネルブロック (64B x 17 = 1088B)
-LSTACK_BASE     equ     0xB600          ; ループスタック (17ch x 8深度 x 3B = 408B)
+CH_BLOCKS       equ     0xB060          ; 17ch チャンネルブロック (64B x 17 = 1088B, 0xB060-0xB49F)
+; ---- 先読み＆ISR先頭同時フラッシュ用ステージングワーク (0xB4A0-0xB4D9, LSTACK_BASE=0xB600 の手前)
+BUF_STAGE_MODE  equ     0xB4A0          ; 1B: 0 = 直接HW書込 (init/stop時), 1 = ダブルバッファ蓄積 (process_frame時)
+BUF_READY       equ     0xB4A1          ; 1B: 1 = フラッシュ待ちの先読みフレームが準備完了
+STAGE_PLAY_ACT  equ     0xB4A2          ; 1B: フラッシュ後に STAT_PLAY を継続するか (1=継続 / 0=終了)
+STAGE_FRAME     equ     0xB4A3          ; 2B: 先読みフレーム番号
+FM_KEYON_MASK   equ     0xB4A5          ; 1B: bit0-7 = フラッシュ末尾で同時 Key-On (0x08 <- 0x78|ch) する FM ch
+STAGE_BEEP_FLG  equ     0xB4A6          ; 1B: bit0 = カウンタ変更あり, bit1 = ゲート変更あり
+STAGE_BEEP_LO   equ     0xB4A7          ; 1B: 8253 ch0 カウンタ LSB
+STAGE_BEEP_HI   equ     0xB4A8          ; 1B: 8253 ch0 カウンタ MSB
+STAGE_BEEP_GATE equ     0xB4A9          ; 1B: VSTAT ゲート値 (0 or 1)
+BUF_FM_PTR      equ     0xB4AA          ; 2B: FM 設定キュー書込位置
+BUF_PSG_PRE_PTR equ     0xB4AC          ; 2B: PSG 音程/ノイズ設定キュー書込位置
+BUF_PSG_ATT_PTR equ     0xB4AE          ; 2B: PSG 減衰量 (同時発音トリガ) キュー書込位置
+STAGE_PTRS      equ     0xB4B0          ; 34B: 17ch x 2B 先読み後の CB_PTRS (0xB4B0-0xB4D1)
+PF_ANY_ACTIVE   equ     0xB4D2          ; 1B: process_frame 中に未終了トラックがあったか
+TMP_CH_TL       equ     0xB4D4          ; 4B: apply_fm_tone 用 OP0-3 TL 一時退避
+FM_CACHE_FLG    equ     0xB4D8          ; 8B: 事前構築済み FM 音色キャッシュ有効フラグ (@0..@7)
+BUF_STAGE_END   equ     0xB4E0          ; init_work で 0xB001..0xB4DF を一括ゼロクリア
+FM_CACHE_DATA   equ     0xB4E0          ; 8 x 32B = 256B (0xB4E0-0xB5DF、LSTACK_BASE=0xB600 未満)
+FM_CACHE_MAX    equ     8
+
+LSTACK_BASE     equ     0xB600          ; ループスタック (17ch x 8深度 x 3B = 408B, 0xB600-0xB797)
+; ※ 0xB800-0xB8FF は qdf_vfd_player.asm のワーク領域、SP = 0xBFFF
+; ---- ダブルバッファ本体 (0xB900-0xBDD0: VFD ワーク 0xB8FF とスタック間の空き RAM)
+BUF_FM_BASE     equ     0xB900          ; FM 事前設定 [reg, val] x 最大 450 件 (0xB900-0xBC84)
+BUF_FM_END      equ     0xBC84
+BUF_FM_END_HI   equ     0xBC
+BUF_FM_END_LO   equ     0x84
+BUF_FM_SAFE_HI  equ     0xBC            ; 0xBC84 - 60 = 0xBC48 (1音色25+TL4+P2=31書込の余裕境界)
+BUF_FM_SAFE_LO  equ     0x48
+BUF_PSG_PRE_BASE equ    0xBC90          ; PSG 音程/ノイズ [port, val] x 最大 96 件 (0xBC90-0xBD50)
+BUF_PSG_PRE_END equ     0xBD50
+BUF_PSG_ATT_BASE equ    0xBD50          ; PSG 減衰量/発音ラッチ [port, val] x 最大 64 件 (0xBD50-0xBDD0)
+BUF_PSG_ATT_END equ     0xBDD0
 
 STAT_PLAY       equ     0x01
 STAT_LOOP       equ     0x02
@@ -100,6 +133,7 @@ CH_PAN          equ     56              ; 1B: ステレオ定位 (0: 無出力 /
 CH_FVOL         equ     57              ; 1B: @v FM 専用音量 (0-127、127 = 最大)
 CH_FMODE        equ     58              ; 1B: FM 音量モード (0 = v: オフセット=att*8 / 1 = @v: オフセット=127-@v)
 CH_TL           equ     59              ; 4B: 音色 TL x 4 OP (apply_fm_tone で保存、wa_fm で音量オフセットと合成)
+CH_PDIRTY       equ     63              ; 1B: ピッチレジスタ再計算が必要か (0=無変化スキップ可 / 1=更新要)
 CH_TOTAL        equ     64              ; チャンネルブロック総サイズ (基本部 + ループ + 拡張部)
 
 TRACK_COUNT     equ     17
@@ -250,8 +284,10 @@ ls_fail:
 
 ; ============================================================================
 ; タイマー割り込みハンドラ (IM1 / RST 38h → RAM フック 1039h 経由、60Hz)
-;   1) 8253 ch2 を再アーム (mode0 のカウント再書き込み → OUT2 を low に落として次 INT を待つ)
-;   2) 演奏中 (STAT_PLAY) なら 1 フレーム分の進行 (process_frame)
+;   ダブルバッファ先読み＋ISR先頭同時フラッシュ方式:
+;   1) 8253 ch2 を再アーム
+;   2) 前フレームで先読み・計算済みのレジスタ＆KON を ISR 先頭で一斉出力 (ジッター極小化)
+;   3) 次フレームの楽譜・エンベロープ・音色計算をバッファへ先読みして次 INT を待つ
 ; ============================================================================
 isr:
         push    af
@@ -262,14 +298,18 @@ isr:
         push    iy
         call    timer_rearm
         ld      a,(CB_STATUS)
-        bit     6,a                     ; ブート直後の 1 フレームスキップ要求?
-        jr      z,isr_frame
-        res     6,a
-        ld      (CB_STATUS),a
-        jr      isr_exit
-isr_frame:
+        bit     7,a                     ; 停止要求?
+        jp      nz,isr_stop
+        bit     6,a                     ; ブート直後の Frame 0 先読み要求?
+        jr      nz,isr_boot_prep
+        bit     0,a                     ; 演奏中?
+        jr      z,isr_exit
+        ld      a,(BUF_READY)
+        or      a
+        call    nz,flush_frame_buffer   ; 割り込み先頭で一括出力 (全17ch同時発音・定時刻フラッシュ)
+        ld      a,(CB_STATUS)
         bit     0,a
-        call    nz,process_frame
+        call    nz,prepare_next_frame   ; 次フレームをバッファへ先読み計算
 isr_exit:
         pop     iy
         pop     ix
@@ -278,6 +318,205 @@ isr_exit:
         pop     bc
         pop     af
         ei
+        ret
+isr_boot_prep:
+        res     6,a
+        ld      (CB_STATUS),a
+        call    prepare_next_frame      ; Frame 0 を事前計算 (実際の出力は Frame 0 の INT 先頭で行う)
+        jr      isr_exit
+isr_stop:
+        xor     a
+        ld      (BUF_READY),a
+        ld      (BUF_STAGE_MODE),a
+        call    do_stop
+        jr      isr_exit
+
+; ---- ステージングバッファを初期化し、次フレーム分を process_frame で計算して溜める
+prepare_next_frame:
+        ld      hl,BUF_FM_BASE
+        ld      (BUF_FM_PTR),hl
+        ld      hl,BUF_PSG_PRE_BASE
+        ld      (BUF_PSG_PRE_PTR),hl
+        ld      hl,BUF_PSG_ATT_BASE
+        ld      (BUF_PSG_ATT_PTR),hl
+        xor     a
+        ld      (FM_KEYON_MASK),a
+        ld      (STAGE_BEEP_FLG),a
+        ld      (PF_ANY_ACTIVE),a
+        ld      hl,(CB_FRAME)
+        inc     hl
+        ld      (STAGE_FRAME),hl
+        ld      a,1
+        ld      (BUF_STAGE_MODE),a
+        call    process_frame
+        xor     a
+        ld      (BUF_STAGE_MODE),a
+        ld      a,1
+        ld      (BUF_READY),a
+        ret
+
+; ---- 先読み済みバッファをハードウェアへ一斉出力 (ISR 先頭で実行)
+flush_frame_buffer:
+        ; === Stage A: 事前設定系レジスタ (FM パラメータ・KeyOff / PSG 音程・ノイズ / BEEP カウンタ) ===
+        ld      de,BUF_FM_BASE
+        ld      hl,(BUF_FM_PTR)
+        or      a
+        sbc     hl,de                   ; hl = バイト数 (偶数)
+        jr      z,ffb_fm_done
+        srl     h
+        rr      l                       ; hl = ペア数
+        ld      a,h
+        or      l
+        jr      z,ffb_fm_done
+        ex      de,hl                   ; de = ペア数 (<= 450), hl = BUF_FM_BASE
+        ld      bc,FM_ADDR_IO           ; 0x0708
+        ld      a,e
+        and     3
+        push    af                      ; [1] 4ペア端数 (0..3)
+        srl     d
+        rr      e
+        srl     d
+        rr      e                       ; de = ペア数 / 4 (最大 112 -> e のみ)
+        ld      a,d
+        or      e
+        jr      z,ffb_fm_tail
+ffb_fm_loop4:
+        ld      a,(hl)                  ; pair 0
+        inc     hl
+        out     (c),a
+        inc     c
+        ld      a,(hl)
+        inc     hl
+        out     (c),a
+        dec     c
+        ld      a,(hl)                  ; pair 1
+        inc     hl
+        out     (c),a
+        inc     c
+        ld      a,(hl)
+        inc     hl
+        out     (c),a
+        dec     c
+        ld      a,(hl)                  ; pair 2
+        inc     hl
+        out     (c),a
+        inc     c
+        ld      a,(hl)
+        inc     hl
+        out     (c),a
+        dec     c
+        ld      a,(hl)                  ; pair 3
+        inc     hl
+        out     (c),a
+        inc     c
+        ld      a,(hl)
+        inc     hl
+        out     (c),a
+        dec     c
+        dec     e
+        jp      nz,ffb_fm_loop4
+ffb_fm_tail:
+        pop     af                      ; [1] 端数 (0..3)
+        or      a
+        jr      z,ffb_fm_done
+        ld      e,a
+ffb_fm_tail_loop:
+        ld      a,(hl)                  ; reg
+        inc     hl
+        out     (c),a                   ; 0x0708
+        inc     c
+        ld      a,(hl)                  ; val
+        inc     hl
+        out     (c),a                   ; 0x0709
+        dec     c
+        dec     e
+        jr      nz,ffb_fm_tail_loop
+ffb_fm_done:
+        ld      hl,BUF_PSG_PRE_BASE
+        ld      de,(BUF_PSG_PRE_PTR)
+        call    flush_port_val_pairs
+
+        ld      a,(STAGE_BEEP_FLG)
+        bit     0,a
+        jr      z,ffb_beep_cnt_done
+        ld      a,0x36
+        ld      (BEEP_CTRL),a
+        ld      a,(STAGE_BEEP_LO)
+        ld      (BEEP_CH0),a
+        ld      a,(STAGE_BEEP_HI)
+        ld      (BEEP_CH0),a
+ffb_beep_cnt_done:
+
+        ; === Stage B: 発音トリガ (FM KON / PSG ATT / BEEP GATE) を一気に連続出力 ===
+        ld      a,(FM_KEYON_MASK)
+        or      a
+        jr      z,ffb_kon_done
+        ld      e,a
+        ld      bc,FM_ADDR_IO           ; 0x0708
+        ld      d,0x78                  ; slot bits | ch (ch = 0..7)
+ffb_kon_loop:
+        srl     e
+        jr      nc,ffb_kon_next
+        ld      a,0x08
+        out     (c),a                   ; 0x0708
+        inc     c
+        out     (c),d                   ; 0x0709 = 0x78 | ch
+        dec     c
+ffb_kon_next:
+        inc     d
+        ld      a,e
+        or      a
+        jr      nz,ffb_kon_loop
+ffb_kon_done:
+
+        ld      hl,BUF_PSG_ATT_BASE
+        ld      de,(BUF_PSG_ATT_PTR)
+        call    flush_port_val_pairs
+
+        ld      a,(STAGE_BEEP_FLG)
+        bit     1,a
+        jr      z,ffb_beep_gate_done
+        ld      a,(STAGE_BEEP_GATE)
+        ld      (VSTAT),a
+ffb_beep_gate_done:
+
+        ; === Stage C: フレーム番号・ポインタ・終了状態を制御ブロックへ確定反映 ===
+        ld      hl,(STAGE_FRAME)
+        ld      (CB_FRAME),hl
+        ld      hl,STAGE_PTRS
+        ld      de,CB_PTRS
+        ld      bc,34                   ; 17ch x 2B
+        ldir
+        ld      a,(STAGE_PLAY_ACT)
+        or      a
+        jr      nz,ffb_keep_play
+        ld      a,(CB_STATUS)
+        res     0,a                     ; 全トラック終了につき STAT_PLAY OFF
+        ld      (CB_STATUS),a
+ffb_keep_play:
+        xor     a
+        ld      (BUF_READY),a
+        ret
+
+; ---- [port(L), val] ペア列を出力: hl = base, de = endPtr
+flush_port_val_pairs:
+        ex      de,hl                   ; de = base, hl = endPtr
+        or      a
+        sbc     hl,de
+        ret     z
+        ret     c
+        srl     l                       ; ペア数 (< 128)
+        ret     z
+        ex      de,hl                   ; hl = base, e = ペア数
+        ld      b,0                     ; I/O ポート上位バイト = 0
+fpvp_loop:
+        ld      c,(hl)
+        inc     hl
+        ld      a,(hl)
+        inc     hl
+        out     (c),a
+        dec     e
+        jr      nz,fpvp_loop
         ret
 
 ; ---- 8253 ch2 再アーム: mode0 のカウント再書き込みで OUT2 → low
@@ -335,15 +574,6 @@ init_isr_hook:
 ; 1 フレーム分の進行 (IX = チャンネルブロック走査に使用)
 ; ============================================================================
 process_frame:
-        ld      a,(CB_STATUS)
-        bit     7,a
-        jp      nz,do_stop
-        bit     0,a
-        ret     z                       ; 非演奏中
-        ld      hl,(CB_FRAME)
-        inc     hl
-        ld      (CB_FRAME),hl
-
         ld      ix,CH_BLOCKS
         ld      b,TRACK_COUNT
 pf_ch:
@@ -371,15 +601,17 @@ pf_active:
         jr      nz,pf_tick
         call    run_events              ; len > 0 になるまで命令を実行
         bit     0,(ix+CH_FLAGS)
-        jr      nz,pf_next              ; このフレームで終了した場合はエンベロープ進行を
-        jr      pf_after                ; スキップ (TS tick の終了時と同一挙動)
+        jr      nz,pf_next              ; このフレームで終了した場合はエンベロープ進行をスキップ
+        jr      pf_after
 pf_tick:
         dec     hl
         ld      a,l
-                ld      (ix+CH_LEN),a
+        ld      (ix+CH_LEN),a
         ld      a,h
-                ld      (ix+CH_LEN+1),a
+        ld      (ix+CH_LEN+1),a
 pf_after:
+        ld      a,1
+        ld      (PF_ANY_ACTIVE),a
         call    venv_frame              ; 音量エンベロープ 1 フレーム進行
         call    penv_frame              ; ピッチエンベロープ 1 フレーム進行
         call    pitch_frame             ; スイープ / ディチューン / PENV をレジスタへ反映
@@ -389,20 +621,10 @@ pf_next:
         pop     bc
         djnz    pf_ch
 
-        ; ---- 全トラック終了判定
-        ld      ix,CH_BLOCKS
-        ld      b,TRACK_COUNT
-        xor     a                       ; active フラグ
-pf_chk:
-        bit     0,(ix+CH_FLAGS)
-        jr      nz,pf_chk2
-        set     0,a                     ; 進行中トラックあり
-pf_chk2:
-        ld      de,CH_TOTAL
-        add     ix,de
-        djnz    pf_chk
-        bit     0,a
-        jp      nz,pf_end               ; 進行中あり -> 継続
+        ; ---- 全トラック終了判定 (1パス目で記録した PF_ANY_ACTIVE で判定)
+        ld      a,(PF_ANY_ACTIVE)
+        or      a
+        jr      nz,pf_end               ; 進行中あり -> 継続
 
         ; 全トラック終了: L ループ復帰 or 停止
         ld      a,(CB_STATUS)
@@ -412,15 +634,14 @@ pf_chk2:
         jp      z,ps_stop               ; L (全体ループ) 未定義曲はループ要求でも停止
         jr      pf_end
 ps_stop:
-        ; 自然終了: 各トラックは ev_end -> do_keyoff 済みのためレジスタは終了状態のまま
-        ; (C# MzsdSequencer も終了時にチップ状態を変更しない。all_keyoff は停止要求時のみ)
-        ld      a,(CB_STATUS)
-        res     0,a                     ; 演奏中 OFF
-        ld      (CB_STATUS),a
-        call    sync_ptrs
-        ret                             ; 以後 ISR は STAT_PLAY OFF で process_frame をスキップする
+        xor     a
+        ld      (STAGE_PLAY_ACT),a      ; 次フラッシュ後に STAT_PLAY OFF
+        call    sync_ptrs_to_stage
+        ret
 pf_end:
-        call    sync_ptrs
+        ld      a,1
+        ld      (STAGE_PLAY_ACT),a
+        call    sync_ptrs_to_stage
         ret
 
 do_stop:
@@ -470,14 +691,19 @@ ak_loop:
         pop     bc
         ret
 
-; ---- 全チャンネルの現在 ptr を制御ブロックへコピー (ハイライト用)
+; ---- 全チャンネルの現在 ptr を制御ブロック / ステージング先へコピー
+sync_ptrs_to_stage:
+        push    hl
+        ld      hl,STAGE_PTRS
+        jr      sp_common
 sync_ptrs:
+        push    hl
+        ld      hl,CB_PTRS
+sp_common:
         push    bc
         push    de
-        push    hl
         push    ix
         ld      ix,CH_BLOCKS
-        ld      hl,CB_PTRS
         ld      b,TRACK_COUNT
 sp_loop:
         ld      e,(ix+CH_PTR)
@@ -490,9 +716,9 @@ sp_loop:
         add     ix,de
         djnz    sp_loop
         pop     ix
-        pop     hl
         pop     de
         pop     bc
+        pop     hl
         ret
 
 ; ---- 全体ループ (L) 復帰: loopOffset > 0 のチャンネルを復帰点へリセット
@@ -553,50 +779,41 @@ run_events:
         ld      h,a
         ld      de,(CB_DATA)
         add     hl,de                   ; hl = 絶対データポインタ
-re_loop:
-        ; CH_PTR (相対) から毎回絶対アドレスを再計算する
-        ; (update_ptr が hl を相対値に書き換えるため、re_loop 再入時は必須)
-        ld      a,(ix+CH_PTR)
-        ld      l,a
-        ld      a,(ix+CH_PTR+1)
-        ld      h,a
-        ld      de,(CB_DATA)
-        add     hl,de
+re_loop_hl:
         ld      a,(hl)
         inc     hl
-        or      a
-        jp      z,ev_note               ; 0x00 NOTE
-        dec     a
-        jp      z,ev_rest               ; 0x01 REST
-        dec     a
-        jp      z,ev_skip2              ; 0x02 TEMPO (長さは焼き込み済み)
-        dec     a
-        jp      z,ev_volume             ; 0x03 VOLUME
-        dec     a
-        jp      z,ev_venv               ; 0x04 VENV (音量エンベロープ)
-        dec     a
-        jp      z,ev_penv               ; 0x05 PENV (ピッチエンベロープ)
-        dec     a
-        jp      z,ev_sweep              ; 0x06 SWEEP
-        dec     a
-        jp      z,ev_detune             ; 0x07 DETUNE
-        dec     a
-        jp      z,ev_transpose          ; 0x08 TRANSPOSE
-        dec     a
-        jp      z,ev_tone               ; 0x09 TONE (FM 音色選択)
-        dec     a
-        jp      z,ev_noisectl           ; 0x0A NOISECTL
-        dec     a
-        jp      z,ev_loopstart          ; 0x0B LOOP_START
-        dec     a
-        jp      z,ev_loopend            ; 0x0C LOOP_END
-        dec     a
-        jp      z,ev_pan                ; 0x0D PAN
-        dec     a
-        jp      z,ev_end                ; 0x0E TRACK_END
-        dec     a
-        jp      z,ev_fvol               ; 0x0F FMVOL (@v: FM 専用音量)
-        jp      ev_end                  ; 0x10+ 不明命令
+        cp      0x10
+        jp      nc,ev_end
+        push    hl                      ; データポインタをスタックへ退避
+        add     a,a
+        ld      e,a
+        ld      d,0
+        ld      hl,ev_table
+        add     hl,de
+        ld      e,(hl)
+        inc     hl
+        ld      d,(hl)
+        ex      de,hl                   ; hl = ハンドラアドレス
+        ex      (sp),hl                 ; (sp) = ハンドラ, hl = データポインタ
+        ret                             ; ハンドラへジャンプ (hl = オペランド先頭)
+
+ev_table:
+        dw      ev_note                 ; 0x00
+        dw      ev_rest                 ; 0x01
+        dw      ev_skip2                ; 0x02 TEMPO
+        dw      ev_volume               ; 0x03
+        dw      ev_venv                 ; 0x04
+        dw      ev_penv                 ; 0x05
+        dw      ev_sweep                ; 0x06
+        dw      ev_detune               ; 0x07
+        dw      ev_transpose            ; 0x08
+        dw      ev_tone                 ; 0x09
+        dw      ev_noisectl             ; 0x0A
+        dw      ev_loopstart            ; 0x0B
+        dw      ev_loopend              ; 0x0C
+        dw      ev_pan                  ; 0x0D
+        dw      ev_end                  ; 0x0E
+        dw      ev_fvol                 ; 0x0F
 
 ; ---- NOTE: note(1) len(2) gate(2)
 ev_note:
@@ -659,6 +876,14 @@ en_nop:
         xor     a
         ld      (ix+CH_PITCH),a
         ld      (ix+CH_PITCH+1),a
+        ld      (ix+CH_PDIRTY),a
+        bit     3,(ix+CH_FLAGS)         ; FM は play_fm 内で DETUNE 加算済み
+        jr      nz,en_pd_ok
+        ld      a,(ix+CH_DETUNE)
+        or      (ix+CH_DETUNE+1)
+        jr      z,en_pd_ok
+        ld      (ix+CH_PDIRTY),1        ; DCSG / BEEP の DETUNE!=0 は pitch_frame で反映
+en_pd_ok:
         ex      af,af'                  ; a = note
         add     a,(ix+CH_TRANS)
         call    play_note
@@ -679,8 +904,6 @@ er_l:
         ld      (ix+CH_LEN),c
         ld      (ix+CH_LEN+1),b
         ; ノート発音中のみキーオフする (TS TrackSequencer と同一判定)。
-        ; 既にキーオフ済み (ゲート終端後 / 連続休符 / 曲先頭の休符) で REST が
-        ; do_keyoff するとリリース区間が再始動し、休符中にリリース音が鳴るため。
         ld      a,(ix+CH_GATE)
         or      (ix+CH_GATE+1)
         jr      z,er_nk
@@ -709,8 +932,7 @@ ev_v1:
         push    hl
         call    write_att
         pop     hl
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- VENV: id(1) (0xFF = 解除)
 ev_venv:
@@ -726,8 +948,7 @@ ev_venv:
         ld      (ix+CH_VPOS),0
         ld      (ix+CH_VREL),0
         ld      (ix+CH_FMODE),0         ; エンベロープ指定で @v モード解除
-        ; (att は同フレーム内の venv_frame が書き込む = C# と同一)
-        jr      ev_venv_done
+        jp      re_loop_hl
 ev_venv_off:
         ld      (ix+CH_VENV),0xFF
         ld      (ix+CH_VREL),0
@@ -738,9 +959,7 @@ ev_venv_off:
         push    hl
         call    write_att
         pop     hl
-ev_venv_done:
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- PENV: id(1) (0xFF = 解除)
 ev_penv:
@@ -760,16 +979,15 @@ ev_penv_common:
         ld      (ix+CH_PPOS),0
         ld      (ix+CH_PVAL),0
         ld      (ix+CH_PVAL+1),0
-        call    update_ptr
-        jp      re_loop
+        ld      (ix+CH_PDIRTY),1
+        jp      re_loop_hl
 
 ; ---- SWEEP: val(1) (符号付き)
 ev_sweep:
         ld      a,(hl)
         inc     hl
         ld      (ix+CH_SWEEP),a
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- DETUNE: val(2) (符号付き)
 ev_detune:
@@ -779,29 +997,26 @@ ev_detune:
         ld      a,(hl)
         inc     hl
         ld      (ix+CH_DETUNE+1),a
-        call    update_ptr
-        jp      re_loop
+        ld      (ix+CH_PDIRTY),1
+        jp      re_loop_hl
 
 ; ---- オペランド読み飛ばし (1B / 2B)
 
 ev_skip1:
         inc     hl
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ev_skip2:
         inc     hl
         inc     hl
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- TRANSPOSE: val(1)
 ev_transpose:
         ld      a,(hl)
         inc     hl
         ld      (ix+CH_TRANS),a
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- TONE: id(1) — FM 音色選択 (FM トラックのみレジスタ適用、C# OpTone 相当)
 ev_tone:
@@ -822,12 +1037,9 @@ ev_tone:
         ld      a,e
         call    apply_fm_tone
 ev_tone_n:
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- NOISECTL: flags(1)
-;      ノイズトラック (N1/N2): bit0 = white (@WN)
-;      トーン 3 トラック (P3/P6): 0 = 統合解除 / 1 = periodic 連動 / 2 = white 連動 (@IN)
 ev_noisectl:
         ld      a,(hl)
         inc     hl
@@ -837,17 +1049,15 @@ ev_noisectl:
         push    hl
         call    apply_noise             ; ノイズトラックは即レジスタ反映
         pop     hl
-        jr      enc_c
+        jp      re_loop_hl
 enc_t2:
         ld      a,(ix+CH_DCSG)
         cp      2
-        jr      nz,enc_c                ; トーン 3 以外は状態保持のみ
+        jp      nz,re_loop_hl           ; トーン 3 以外は状態保持のみ
         push    hl
         call    apply_noise_integrate   ; 統合モードを即レジスタ反映
         pop     hl
-enc_c:
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- PAN: val(1) (0: 無出力 / 1: 左 / 2: 右 / 3: 左右出力)
 ev_pan:
@@ -855,27 +1065,21 @@ ev_pan:
         inc     hl
         and     0x03
         ld      (ix+CH_PAN),a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a                     ; a = pan << 6
+        rrca
+        rrca                            ; pan << 6
         or      (ix+CH_ALGFB)
         bit     3,(ix+CH_FLAGS)
-        jr      z,ep_n                  ; FM 以外は状態保持のみ
+        jp      z,re_loop_hl            ; FM 以外は状態保持のみ
         push    hl
         ld      d,(ix+CH_PORT)          ; d = FM チャンネル (0-7)
         ld      c,a
         ld      a,0x20
         add     a,d
-        call    write_fm                ; RL bit を即時更新 (FB/ALG は現状維持)
+        call    write_fm                ; RL bit を更新 (FB/ALG は現状維持)
         pop     hl
-ep_n:
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
-; ---- FMVOL: vol(1) — @v FM 専用音量 (0-127、127 = 最大)。TL = 127 - vol を 4 op へ
+; ---- FMVOL: vol(1) — @v FM 専用音量 (0-127、127 = 最大)
 ev_fvol:
         ld      a,(hl)
         inc     hl
@@ -886,16 +1090,14 @@ ev_fvol:
         push    hl
         call    write_att
         pop     hl
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- LOOP_START
 ev_loopstart:
         ld      a,(ix+CH_LDEPTH)
         cp      MAX_LOOP_DEPTH
-        jr      nc,els_cont             ; 深すぎる場合はネスト無視
-        push    de
-        push    hl                      ; [1] 絶対位置
+        jp      nc,re_loop_hl           ; 深すぎる場合はネスト無視
+        push    hl                      ; [1] 絶対位置 (LOOP_START 直後)
         ld      de,(CB_DATA)
         or      a
         sbc     hl,de                   ; hl = 相対位置
@@ -912,10 +1114,7 @@ ev_loopstart:
         inc     a
         ld      (ix+CH_LDEPTH),a
         pop     hl                      ; [1]
-        pop     de
-els_cont:
-        call    update_ptr
-        jp      re_loop
+        jp      re_loop_hl
 
 ; ---- LOOP_END: count(1)
 ev_loopend:
@@ -923,9 +1122,9 @@ ev_loopend:
         inc     hl
         ld      a,(ix+CH_LDEPTH)
         or      a
-        jr      z,ele_cont              ; 深度 0 -> 無視
+        jp      z,re_loop_hl            ; 深度 0 -> 無視
         dec     a
-        push    hl                      ; [1]
+        push    hl                      ; [1] LOOP_END 直後
         push    bc                      ; [2] count
         ld      e,a
         push    de                      ; [3] depth index
@@ -947,25 +1146,24 @@ ele_h:
         ld      e,(hl)
         inc     hl
         ld      d,(hl)                  ; de = 相対位置
+        pop     hl                      ; [3] discard
+        pop     bc                      ; [2] discard
+        pop     hl                      ; [1] discard
         ld      hl,(CB_DATA)
-        add     hl,de                   ; hl = 絶対
-        call    update_ptr
-        pop     de                      ; [3]
-        pop     bc                      ; [2]
-        pop     hl                      ; [1]
-        jp      re_loop
+        add     hl,de                   ; hl = ジャンプ先絶対位置
+        jp      re_loop_hl
 ele_done:
         pop     de                      ; [3] depth index
         ld      a,e
         ld      (ix+CH_LDEPTH),a        ; depth--
         pop     bc                      ; [2]
-        pop     hl                      ; [1]
-ele_cont:
-        call    update_ptr
-        jp      re_loop
+        pop     hl                      ; [1] LOOP_END 直後
+        jp      re_loop_hl
 
 ; ---- TRACK_END / 不明命令: トラック終了
 ev_end:
+        dec     hl
+        call    update_ptr
         set     0,(ix+CH_FLAGS)
         call    end_silence             ; 無音へ固定 (リリース再始動は行わない)
         ret
@@ -1104,6 +1302,18 @@ pfm_nsave:
         pop     de
         pop     bc
         call    write_att               ; TL 出力 (ノート開始時の減衰量)
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      z,pfm_kon_slow
+        ld      e,(ix+CH_PORT)
+        ld      d,0
+        ld      hl,bit_mask_tbl
+        add     hl,de
+        ld      a,(FM_KEYON_MASK)
+        or      (hl)
+        ld      (FM_KEYON_MASK),a
+        ret
+pfm_kon_slow:
         ld      a,(ix+CH_PORT)          ; Key On: slot bits (4 op) + channel
         or      0x78
         ld      c,a
@@ -1135,16 +1345,19 @@ pd_tbl:
         ld      d,(hl)                  ; de = period (0-1023)
         ld      (ix+CH_BASEP),e         ; スイープ / PENV / D 用の基準値
         ld      (ix+CH_BASEP+1),d
+        call    write_period
         pop     hl
         pop     de
         pop     bc
-        call    write_period
         jp      write_att               ; ノート開始時の減衰量も出力 (C# StartNote 相当)
 
 ; ---- YM2151 レジスタ書き込み: a = レジスタ番号、c = 値 (全レジスタ保護)
-;      実機では書き込み間にバス待ち (~8 マイクロ秒) があるが、
-;      内蔵コア / エミュレータはポート書き込みのみで状態が確定するため待ちなし
 write_fm:
+        push    af
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      nz,wfm_staged
+        pop     af
         push    af
         push    bc
         push    de
@@ -1157,6 +1370,138 @@ write_fm:
         pop     de
         pop     bc
         pop     af
+        ret
+wfm_staged:
+        pop     af
+        push    af
+        push    bc
+        push    de
+        push    hl
+        cp      0x08                    ; Key On/Off レジスタはステージ分離する
+        jr      nz,wfm_push_pair
+        ld      a,c
+        and     0x07
+        ld      e,a
+        ld      d,0
+        ld      hl,bit_mask_tbl
+        add     hl,de
+        ld      e,(hl)                  ; e = 1 << (ch & 7)
+        ld      a,c
+        and     0x78
+        jr      z,wfm_keyoff_mask
+        ; Key On -> FM_KEYON_MASK に立ててフラッシュ末尾で全ch同時発音
+        ld      hl,FM_KEYON_MASK
+        ld      a,(hl)
+        or      e
+        ld      (hl),a
+        jr      wfm_done
+wfm_keyoff_mask:
+        ; Key Off -> マスクを落とし、事前設定キューへ KeyOff を積む
+        ld      a,e
+        cpl
+        ld      hl,FM_KEYON_MASK
+        and     (hl)
+        ld      (hl),a
+        ld      a,0x08                  ; レジスタ番号復元
+wfm_push_pair:
+        ld      e,a                     ; e = reg
+        ld      hl,(BUF_FM_PTR)
+        ld      a,h
+        cp      BUF_FM_END_HI
+        jr      c,wfm_fit
+        jr      nz,wfm_done
+        ld      a,l
+        cp      BUF_FM_END_LO
+        jr      nc,wfm_done
+wfm_fit:
+        ld      (hl),e
+        inc     hl
+        ld      (hl),c
+        inc     hl
+        ld      (BUF_FM_PTR),hl
+wfm_done:
+        pop     hl
+        pop     de
+        pop     bc
+        pop     af
+        ret
+
+bit_mask_tbl:
+        db      0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80
+
+; ---- PSG 出力ステージングヘルパ: c = port (0xF2/0xF3), e = 出力バイト (全レジスタ保護)
+emit_psg_pre:
+        push    af
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      z,ep_direct
+        pop     af
+        push    af
+        push    hl
+        push    de
+        push    bc
+        ld      b,e                     ; b = val
+        ld      a,c                     ; a = port
+        ld      hl,(BUF_PSG_PRE_PTR)
+        ld      de,BUF_PSG_PRE_END
+        jr      stage_pv_common
+
+emit_psg_att:
+        push    af
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      z,ep_direct
+        pop     af
+        push    af
+        push    hl
+        push    de
+        push    bc
+        ld      b,e                     ; b = val
+        ld      a,c                     ; a = port
+        ld      hl,(BUF_PSG_ATT_PTR)
+        ld      de,BUF_PSG_ATT_END
+        ; fall through: ATT 用ポインタ書き戻しのため保存先を判別
+        or      a
+        push    hl
+        sbc     hl,de
+        pop     hl
+        jr      nc,ep_att_skip
+        ld      (hl),a
+        inc     hl
+        ld      (hl),b
+        inc     hl
+        ld      (BUF_PSG_ATT_PTR),hl
+ep_att_skip:
+        pop     bc
+        pop     de
+        pop     hl
+        pop     af
+        ret
+
+stage_pv_common:
+        or      a
+        push    hl
+        sbc     hl,de
+        pop     hl
+        jr      nc,ep_pre_skip
+        ld      (hl),a
+        inc     hl
+        ld      (hl),b
+        inc     hl
+        ld      (BUF_PSG_PRE_PTR),hl
+ep_pre_skip:
+        pop     bc
+        pop     de
+        pop     hl
+        pop     af
+        ret
+
+ep_direct:
+        pop     af
+        push    bc
+        ld      b,0
+        out     (c),e
+        pop     bc
         ret
 
 ; ---- YM2151 へ 4 オペレータ同一値を書き込み: b = ベースレジスタ (0x40 系)、
@@ -1195,25 +1540,23 @@ write_period:
         ld      c,(ix+CH_PORT)
         ld      b,0
         ld      a,(ix+CH_DCSG)
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a                     ; a = ch<<5 (DCSG レジスタのチャンネル位置)
+        rrca
+        rrca
+        rrca                            ; a = ch<<5
         ld      l,a
         ; coarse: (d << 4) | (e >> 4) = (period >> 4) & 0x3F
         ld      a,d
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
+        rlca
+        rlca
+        rlca
+        rlca
         ld      d,a                     ; d = d << 4
         ld      a,e
         and     0xF0
-        srl     a
-        srl     a
-        srl     a
-        srl     a
+        rrca
+        rrca
+        rrca
+        rrca
         or      d
         ld      d,a                     ; d = coarse バイト
         ; fine: 0x80|(ch<<5)|(p & 0x0F)
@@ -1222,8 +1565,9 @@ write_period:
         or      l
         or      0x80
         ld      e,a                     ; e = fine バイト
-        out     (c),e
-        out     (c),d
+        call    emit_psg_pre
+        ld      e,d
+        call    emit_psg_pre
         pop     hl
         pop     de
         pop     bc
@@ -1236,7 +1580,6 @@ play_noise:
         push    de
         push    hl
         ; hint: 音名で 3 段階 (c-d# -> 2 / e-f# -> 1 / g-b -> 0、オクターブ不問)。
-        ; SourceInterpreter (DcsgChip.noiseRateForNote) と同一規約 (8bit 桁落ちも同一)。
 pn_mod12:
         cp      12
         jr      c,pn_deg
@@ -1283,7 +1626,7 @@ play_beep:
         jr      c,pb_g
         xor     a
 pb_g:
-        ld      (VSTAT),a               ; E008h bit0 で 8253 ゲート制御
+        call    write_beep_gate
         pop     hl
         pop     de
         pop     bc
@@ -1292,6 +1635,9 @@ pb_g:
 ; ---- 8253 Ch.0 カウンタ出力: hl = counter
 write_beep_counter:
         push    af
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      nz,wbc_staged
         ld      a,0x36                  ; Ch.0 / LSB+MSB 書き込み / mode 3 (矩形波)
         ld      (BEEP_CTRL),a
         ld      a,l
@@ -1300,10 +1646,37 @@ write_beep_counter:
         ld      (BEEP_CH0),a
         pop     af
         ret
+wbc_staged:
+        ld      a,l
+        ld      (STAGE_BEEP_LO),a
+        ld      a,h
+        ld      (STAGE_BEEP_HI),a
+        ld      a,(STAGE_BEEP_FLG)
+        or      0x01
+        ld      (STAGE_BEEP_FLG),a
+        pop     af
+        ret
+
+; ---- BEEP ゲート出力: a = 0 or 1
+write_beep_gate:
+        push    af
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      nz,wbg_staged
+        pop     af
+        ld      (VSTAT),a
+        ret
+wbg_staged:
+        pop     af
+        ld      (STAGE_BEEP_GATE),a
+        push    af
+        ld      a,(STAGE_BEEP_FLG)
+        or      0x02
+        ld      (STAGE_BEEP_FLG),a
+        pop     af
+        ret
 
 ; ---- 減衰量出力: DCSG = attenuation レジスタ / BEEP = ゲート
-;      トーン 3 トラック (P3/P6) がノイズ統合モード中 (CH_NOISE != 0) の場合は
-;      ノイズチャンネルの減衰にこのトラックの CH_ATT を出力し、トーン 3 自体は無音化する
 write_att:
         push    af
         push    bc
@@ -1321,27 +1694,23 @@ write_att:
         jr      z,wa_dcsg
         ; 統合中: ノイズ減衰 = CH_ATT / トーン 3 減衰 = 15 (無音)
         ld      c,(ix+CH_PORT)
-        ld      b,0
         ld      a,0xF0
         or      (ix+CH_ATT)
         ld      e,a
-        out     (c),e
+        call    emit_psg_att
         ld      e,0xDF                  ; 0x90|(2<<5)|15 = トーン 3 減衰 15 (無音)
-        out     (c),e
+        call    emit_psg_att
         jr      wa_done
 wa_dcsg:
         ld      c,(ix+CH_PORT)
-        ld      b,0
         ld      a,(ix+CH_DCSG)
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a                     ; a = ch<<5 (DCSG レジスタのチャンネル位置)
+        rrca
+        rrca
+        rrca                            ; a = ch<<5
         or      0x90
         or      (ix+CH_ATT)
         ld      e,a
-        out     (c),e
+        call    emit_psg_att
         jr      wa_done
 wa_beep:
         ld      a,(ix+CH_ATT)
@@ -1350,7 +1719,7 @@ wa_beep:
         jr      c,wa_b2
         xor     a
 wa_b2:
-        ld      (VSTAT),a       ; E008h bit0 = BEEP ゲート (MonitorHigh のまま MMIO 有効)
+        call    write_beep_gate
         jr      wa_done
 wa_done:
         pop     de
@@ -1369,22 +1738,15 @@ apply_noise:
         add     a,a                     ; white << 2
         or      0xE0
         or      (ix+CH_HINT)            ; 非連動分周ヒント (0-2)
-        push    af
-        ld      a,(ix+CH_PORT)
-        ld      b,0
-        ld      c,a
-        pop     af
         ld      e,a
-        out     (c),e
+        ld      c,(ix+CH_PORT)
+        call    emit_psg_pre
         pop     de
         pop     bc
         pop     af
         ret
 
 ; ---- トーン 3 ノイズ統合モード反映 (P3/P6): CH_NOISE = 0 (解除) / 1 (periodic) / 2 (white)
-;      統合 ON: ノイズ制御レジスタへ 0xE0 | (white << 2) | 3 (tone2 連動) を出力
-;      統合解除: ノイズチャンネルを無音化し、write_att でトーン 3 減衰を通常へ戻す
-;      (CH_NOISE = 0 のため write_att はトーン 3 として減衰を出力する)
 apply_noise_integrate:
         push    af
         push    bc
@@ -1397,18 +1759,15 @@ apply_noise_integrate:
         or      0xE3                    ; rate 3 = tone2 連動
         ld      e,a
         ld      c,(ix+CH_PORT)
-        ld      b,0
-        out     (c),e
+        call    emit_psg_pre
         pop     de
         pop     bc
         pop     af
         ret
 ani_off:
-        ld      a,(ix+CH_PORT)
-        ld      c,a
-        ld      b,0
+        ld      c,(ix+CH_PORT)
         ld      e,0xFF                  ; ノイズ減衰 15 (無音化)
-        out     (c),e
+        call    emit_psg_att
         call    write_att               ; トーン 3 減衰を通常出力へ戻す
         pop     de
         pop     bc
@@ -1440,6 +1799,70 @@ wa_fm_go:
         ld      d,a                     ; d = 音量オフセット (0-127)
         ld      a,(ix+CH_PORT)
         ld      e,a                     ; e = FM チャンネル (0-7)
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      z,wa_fm_slow
+        ld      hl,(BUF_FM_PTR)
+        ld      a,h
+        cp      BUF_FM_SAFE_HI
+        jr      c,wa_fm_fast
+        jr      nz,wa_fm_slow
+        ld      a,l
+        cp      BUF_FM_SAFE_LO
+        jr      nc,wa_fm_slow
+wa_fm_fast:
+        ; 4 OP 分の TL を BUF_FM_PTR へ直接展開 (write_fm 4回呼び出しを省略)
+        ld      a,0x60
+        add     a,e
+        ld      (hl),a
+        inc     hl
+        ld      a,(ix+CH_TL)
+        add     a,d
+        cp      0x80
+        jr      c,waf_ok1
+        ld      a,127
+waf_ok1:
+        ld      (hl),a
+        inc     hl
+        ld      a,0x70                  ; OP2 (C1) -> +10h
+        add     a,e
+        ld      (hl),a
+        inc     hl
+        ld      a,(ix+CH_TL+1)
+        add     a,d
+        cp      0x80
+        jr      c,waf_ok2
+        ld      a,127
+waf_ok2:
+        ld      (hl),a
+        inc     hl
+        ld      a,0x68                  ; OP3 (M2) -> +08h
+        add     a,e
+        ld      (hl),a
+        inc     hl
+        ld      a,(ix+CH_TL+2)
+        add     a,d
+        cp      0x80
+        jr      c,waf_ok3
+        ld      a,127
+waf_ok3:
+        ld      (hl),a
+        inc     hl
+        ld      a,0x78                  ; OP4 (C2) -> +18h
+        add     a,e
+        ld      (hl),a
+        inc     hl
+        ld      a,(ix+CH_TL+3)
+        add     a,d
+        cp      0x80
+        jr      c,waf_ok4
+        ld      a,127
+waf_ok4:
+        ld      (hl),a
+        inc     hl
+        ld      (BUF_FM_PTR),hl
+        jp      wa_done
+wa_fm_slow:
         ; TL = clamp(音色 TL[op] + オフセット, 0, 127) を各 OP へ (reg = 0x60 + op*8 + ch)
         ; (音色 TL ≤ 127 + オフセット ≤ 127 = 最大 254 のため加算でキャリーは出ない)
         ld      a,(ix+CH_TL)
@@ -1514,76 +1937,31 @@ fm_calc_total:
 ;      semitones = total >> 6 (算術)、fraction = total & 63、
 ;      octave = 4 + floor(semitones / 12) (0 / 7 にクランプ、クランプ時 KF は 0 / 63)
 fm_pitch_emit:
-        push    hl                      ; total 退避
-        sra     h
-        rr      l
-        sra     h
-        rr      l
-        sra     h
-        rr      l
-        sra     h
-        rr      l
-        sra     h
-        rr      l
-        sra     h
-        rr      l                       ; hl = semitones (符号付き)
+        bit     7,h
+        jr      nz,fpe_neg
+        ; total >= 0: total >= 0x0C00 (h >= 12) -> octave >= 8 クランプ
         ld      a,h
-        bit     7,a
-        jr      nz,fpe_neg              ; semitones < 0
-        or      a
-        jr      nz,fpe_hi               ; semitones >= 256
-        ld      a,l
-        cp      48
-        jr      nc,fpe_hi               ; semitones >= 48 (octave >= 8)
-        jr      fpe_adj
-fpe_neg:
-        ld      a,h
-        cp      0xFF
-        jr      nz,fpe_lo               ; semitones <= -256
-        ld      a,l
-        cp      208
-        jr      c,fpe_lo                ; semitones <= -49 (octave < 0)
-fpe_adj:
-        ; |semitones| <= 48: +12 / -12 の調整で octave (b) と noteIndex (l) を求める
-        ld      b,4                     ; 基準オクターブ (C4)
-fpe_loop:
-        bit     7,l
-        jr      nz,fpe_l2
-        ld      a,l
         cp      12
-        jr      c,fpe_l3
-        sub     12
-        ld      l,a
-        inc     b
-        jr      fpe_loop
-fpe_l2:
-        ld      a,l
-        add     a,12
-        ld      l,a
-        dec     b
-        jr      fpe_loop
-fpe_l3:
-        ; KC = (octave << 4) | fmnotecode[noteIndex]
-        push    bc
-        ld      c,l
-        ld      b,0
-        ld      hl,fmnotecode
-        add     hl,bc
-        ld      a,(hl)
-        pop     bc
-        ld      c,a
-        ld      a,b
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a                     ; a = octave << 4
-        or      c
-        ld      b,a                     ; b = KC
-        pop     hl                      ; hl = total
-        push    hl
+        jr      nc,fpe_hi
+        jr      fpe_calc
+fpe_neg:
+        ; total < 0: total < 0xF400 (h < 0xF4) -> octave < 0 クランプ
+        ld      a,h
+        cp      0xF4
+        jr      c,fpe_lo
+fpe_calc:
         ld      a,l
         and     0x3F
-        ld      c,a                     ; c = KF = fraction
+        ld      c,a                     ; c = KF (0..63)
+        add     hl,hl
+        add     hl,hl                   ; h = semitones (-48..+47)
+        ld      a,h
+        add     a,48                    ; index = 0..95
+        ld      e,a
+        ld      d,0
+        ld      hl,fm_kc_tbl
+        add     hl,de
+        ld      b,(hl)                  ; b = KC
         jr      fpe_emit
 fpe_hi:
         ld      b,0x7E                  ; octave 7 / note code 11 (= 14)
@@ -1593,6 +1971,34 @@ fpe_lo:
         ld      b,0x00
         ld      c,0
 fpe_emit:
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jr      z,fpe_slow
+        ld      hl,(BUF_FM_PTR)
+        ld      a,h
+        cp      BUF_FM_SAFE_HI
+        jr      c,fpe_fast
+        jr      nz,fpe_slow
+        ld      a,l
+        cp      BUF_FM_SAFE_LO
+        jr      nc,fpe_slow
+fpe_fast:
+        ld      a,(ix+CH_PORT)
+        ld      e,a
+        add     a,0x28                  ; KC
+        ld      (hl),a
+        inc     hl
+        ld      (hl),b
+        inc     hl
+        ld      a,e
+        add     a,0x30                  ; KF
+        ld      (hl),a
+        inc     hl
+        ld      (hl),c
+        inc     hl
+        ld      (BUF_FM_PTR),hl
+        ret
+fpe_slow:
         push    bc                      ; b = KC / c = KF 退避
         ld      a,(ix+CH_PORT)
         add     a,0x28
@@ -1602,24 +2008,298 @@ fpe_emit:
         ld      a,(ix+CH_PORT)
         add     a,0x30
         call    write_fm                ; KF 出力
-        pop     hl                      ; total 破棄 (スタック整合)
         ret
 
-; ---- OPM ノートコード (C = 0, C# = 1, D = 2, D# = 4, ..., B = 14)
-fmnotecode:
-        db      0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14
+; ---- OPM KC テーブル (semitone = -48..+47 -> octave 0..7 x note code 0..14)
+fm_kc_tbl:
+        db      0x00,0x01,0x02,0x04,0x05,0x06,0x08,0x09,0x0A,0x0C,0x0D,0x0E
+        db      0x10,0x11,0x12,0x14,0x15,0x16,0x18,0x19,0x1A,0x1C,0x1D,0x1E
+        db      0x20,0x21,0x22,0x24,0x25,0x26,0x28,0x29,0x2A,0x2C,0x2D,0x2E
+        db      0x30,0x31,0x32,0x34,0x35,0x36,0x38,0x39,0x3A,0x3C,0x3D,0x3E
+        db      0x40,0x41,0x42,0x44,0x45,0x46,0x48,0x49,0x4A,0x4C,0x4D,0x4E
+        db      0x50,0x51,0x52,0x54,0x55,0x56,0x58,0x59,0x5A,0x5C,0x5D,0x5E
+        db      0x60,0x61,0x62,0x64,0x65,0x66,0x68,0x69,0x6A,0x6C,0x6D,0x6E
+        db      0x70,0x71,0x72,0x74,0x75,0x76,0x78,0x79,0x7A,0x7C,0x7D,0x7E
 
-; ---- @FM 音色 (46 パラメータ) を OPM レジスタへ展開 (C# ApplyFmTone と同一)
+; ---- @FM 音色 (46 パラメータ) を OPM レジスタへ展開 (IY + ステージング直書きで高速化)
 ;      a = 音色番号、IX = チャンネル。全レジスタ保護
 apply_fm_tone:
         push    af
         push    bc
         push    de
         push    hl
+        push    iy
+        ld      e,a                     ; e = tone index
+        ld      a,(BUF_STAGE_MODE)
+        or      a
+        jp      z,aft_slow_path
+        ld      hl,(BUF_FM_PTR)
+        ld      a,h
+        cp      BUF_FM_SAFE_HI
+        jr      c,aft_chk_cache
+        jp      nz,aft_slow_path
+        ld      a,l
+        cp      BUF_FM_SAFE_LO
+        jp      nc,aft_slow_path
+aft_chk_cache:
+        ld      a,e
+        cp      FM_CACHE_MAX
+        jp      nc,aft_slow_path
+        ; --- キャッシュ参照 (@0..@7) ---
+        ld      d,0
+        ld      hl,FM_CACHE_FLG
+        add     hl,de
+        ld      a,(hl)
+        or      a
+        jr      nz,aft_cache_hit
+        call    aft_build_cache         ; hl = cache entry ptr
+        jr      aft_emit_cached
+aft_cache_hit:
+        ld      a,e
+        add     a,a
+        add     a,a
+        add     a,a
+        add     a,a
+        add     a,a                     ; e * 32 (e < 8 なので 8bit に収まる)
+        ld      c,a
+        ld      b,0
+        ld      hl,FM_CACHE_DATA
+        add     hl,bc
+aft_emit_cached:
+        ; hl = cache[0]: ALGFB(1), TL0-3(4), OP0-3 regs(24)
+        ld      c,(hl)
+        inc     hl
+        ld      (ix+CH_ALGFB),c
+        ld      a,(hl)
+        inc     hl
+        ld      (ix+CH_TL),a
+        ld      a,(hl)
+        inc     hl
+        ld      (ix+CH_TL+1),a
+        ld      a,(hl)
+        inc     hl
+        ld      (ix+CH_TL+2),a
+        ld      a,(hl)
+        inc     hl
+        ld      (ix+CH_TL+3),a
+        push    hl                      ; save cache[5] (OP0 reg0 ptr)
+        ld      hl,(BUF_FM_PTR)
+        ld      a,(ix+CH_PORT)
+        ld      b,a                     ; b = ch (0-7)
+        add     a,0x20
+        ld      (hl),a
+        inc     hl
+        ld      a,(ix+CH_PAN)
+        rrca
+        rrca                            ; PAN << 6
+        or      c
+        ld      (hl),a
+        inc     hl
+        pop     de                      ; de = cache OP0, hl = BUF_FM_PTR, b = ch
+        ; OP1 (slot 0)
+        ld      a,0x40
+        add     a,b
+        ld      c,a
+        call    aft_emit_op6
+        ; OP2 (slot 16)
+        ld      a,0x50
+        add     a,b
+        ld      c,a
+        call    aft_emit_op6
+        ; OP3 (slot 8)
+        ld      a,0x48
+        add     a,b
+        ld      c,a
+        call    aft_emit_op6
+        ; OP4 (slot 24)
+        ld      a,0x58
+        add     a,b
+        ld      c,a
+        call    aft_emit_op6
+        ld      (BUF_FM_PTR),hl
+        jp      aft_finish
+
+; ---- 6 レジスタペア (0x40/0x60/0x80/0xA0/0xC0/0xE0 + slot_ch) を高速直書き
+;      in: hl = BUF_FM_PTR, de = cache OP bytes ptr, c = 0x40 + slot + ch
+aft_emit_op6:
+        ld      (hl),c                  ; 0x40
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ld      a,c
+        add     a,0x20
+        ld      c,a                     ; 0x60
+        ld      (hl),c
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ld      a,c
+        add     a,0x20
+        ld      c,a                     ; 0x80
+        ld      (hl),c
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ld      a,c
+        add     a,0x20
+        ld      c,a                     ; 0xA0
+        ld      (hl),c
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ld      a,c
+        add     a,0x20
+        ld      c,a                     ; 0xC0
+        ld      (hl),c
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ld      a,c
+        add     a,0x20
+        ld      c,a                     ; 0xE0
+        ld      (hl),c
+        inc     hl
+        ld      a,(de)
+        inc     de
+        ld      (hl),a
+        inc     hl
+        ret
+
+; ---- FM 音色キャッシュ初回構築: e = 音色番号 (0..7), hl = &FM_CACHE_FLG[e] -> hl = cache ptr
+aft_build_cache:
+        ld      (hl),1
+        push    de                      ; save tone index
+        call    fmtone_addr             ; hl = raw[0]
+        ld      a,(hl)
+        and     0x07
+        ld      c,a
+        inc     hl
+        ld      a,(hl)
+        and     0x07
+        add     a,a
+        add     a,a
+        add     a,a
+        or      c
+        ld      b,a                     ; b = (FB << 3) | ALG
+        inc     hl                      ; hl = raw[2] (OP1 先頭)
+        push    hl
+        pop     iy                      ; iy = raw OP1
+        pop     de                      ; e = tone (0..7)
+        ld      a,e
+        add     a,a
+        add     a,a
+        add     a,a
+        add     a,a
+        add     a,a                     ; e * 32
         ld      e,a
+        ld      d,0
+        ld      hl,FM_CACHE_DATA
+        add     hl,de
+        push    hl                      ; [ret_ptr] cache entry 先頭
+        ld      (hl),b                  ; cache[0] = ALGFB
+        inc     hl
+        ld      a,(iy+5)                ; OP1 TL
+        and     0x7F
+        ld      (hl),a
+        inc     hl
+        ld      a,(iy+16)               ; OP2 TL
+        and     0x7F
+        ld      (hl),a
+        inc     hl
+        ld      a,(iy+27)               ; OP3 TL
+        and     0x7F
+        ld      (hl),a
+        inc     hl
+        ld      a,(iy+38)               ; OP4 TL
+        and     0x7F
+        ld      (hl),a
+        inc     hl
+        ld      b,4                     ; 4 OP 分を変換保存
+abc_op_loop:
+        ; 0x40: (AME << 7) | (DT1 << 4) | MUL
+        ld      a,(iy+10)
+        rrca
+        and     0x80
+        ld      c,a
+        ld      a,(iy+8)
+        and     0x07
+        rlca
+        rlca
+        rlca
+        rlca
+        or      c
+        ld      c,a
+        ld      a,(iy+7)
+        and     0x0F
+        or      c
+        ld      (hl),a
+        inc     hl
+        ; 0x60: TL
+        ld      a,(iy+5)
+        and     0x7F
+        ld      (hl),a
+        inc     hl
+        ; 0x80: (KS << 6) | AR
+        ld      a,(iy+6)
+        rrca
+        rrca
+        and     0xC0
+        ld      c,a
+        ld      a,(iy+0)
+        and     0x1F
+        or      c
+        ld      (hl),a
+        inc     hl
+        ; 0xA0: D1R
+        ld      a,(iy+1)
+        and     0x1F
+        ld      (hl),a
+        inc     hl
+        ; 0xC0: (DT2 << 6) | D2R
+        ld      a,(iy+9)
+        rrca
+        rrca
+        and     0xC0
+        ld      c,a
+        ld      a,(iy+2)
+        and     0x1F
+        or      c
+        ld      (hl),a
+        inc     hl
+        ; 0xE0: (D1L << 4) | RR
+        ld      a,(iy+4)
+        rlca
+        rlca
+        rlca
+        rlca
+        and     0xF0
+        ld      c,a
+        ld      a,(iy+3)
+        and     0x0F
+        or      c
+        ld      (hl),a
+        inc     hl
+        ld      de,11
+        add     iy,de
+        dec     b
+        jp      nz,abc_op_loop
+        pop     hl                      ; cache entry 先頭
+        ret
+
+aft_slow_path:
         call    fmtone_addr             ; hl = 音色データ先頭 (p[0])
         ld      a,(ix+CH_PORT)
-        ld      d,a                     ; d = FM チャンネル
+        ld      d,a                     ; d = FM チャンネル (0-7)
         ; reg 0x20+ch = (PAN << 6) | (FB << 3) | ALG   <- p1, p0
         ld      a,(hl)
         and     0x07
@@ -1634,201 +2314,136 @@ apply_fm_tone:
         ld      c,a
         ld      (ix+CH_ALGFB),a         ; ALG/FB 保存 (pan 変更時の再合成用)
         ld      a,(ix+CH_PAN)
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a                     ; a = PAN << 6
+        rrca
+        rrca                            ; a = PAN << 6
         or      c
         ld      c,a
         ld      a,0x20
         add     a,d
         call    write_fm
-        inc     hl                      ; hl = p[2] (Op1 先頭)
-        ld      e,0                     ; e = オペレータ番号
-aft_op:
+        inc     hl                      ; hl = p[2] (OP1 先頭)
         push    hl
-        push    de
-        ; reg 0x40+op*8+ch = (AME << 7) | (DT1 << 4) | MUL   <- p10, p8, p7
-        ld      bc,7
-        add     hl,bc                   ; p7
-        ld      a,(hl)
-        and     0x0F
-        ld      c,a
-        inc     hl                      ; p8
-        ld      a,(hl)
-        and     0x07
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        or      c
-        ld      c,a
-        inc     hl
-        inc     hl                      ; p10
-        ld      a,(hl)
-        and     0x01
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        or      c
-        ld      c,a
-        ld      b,0x40
-        call    aft_reg
-        call    write_fm
-        pop     de
-        pop     hl
+        pop     iy                      ; iy = OP パラメータ先頭
+        ; 非ステージ時 / キュー残量少 / @8以降は汎用 write_fm 経路へ
+        jr      aft_fallback_path
+
+aft_fallback_path:
+        ; 非ステージ時 / キュー残量少時の汎用 write_fm 経路
+        ld      e,0
+aft_fb_op:
         push    hl
-        push    de
-        ; reg 0x60+op*8+ch = TL   <- p5 (CH_TL[op] へも保存し、wa_fm で音量オフセットと合成する)
-        ld      bc,5
+        ld      hl,aft_slot_tbl
+        ld      c,e
+        ld      b,0
         add     hl,bc
         ld      a,(hl)
+        add     a,d
+        ld      b,a
+        pop     hl
+        ld      a,(iy+10)
+        rrca
+        and     0x80
+        ld      c,a
+        ld      a,(iy+8)
+        and     0x07
+        rlca
+        rlca
+        rlca
+        rlca
+        or      c
+        ld      c,a
+        ld      a,(iy+7)
+        and     0x0F
+        or      c
+        ld      c,a
+        ld      a,0x40
+        add     a,b
+        call    write_fm
+        ld      a,(iy+5)
         and     0x7F
         ld      c,a
-        ld      b,0x60
-        call    aft_reg
+        ld      a,0x60
+        add     a,b
         call    write_fm
-        ; CH_TL[op] = 音色 TL (write_fm は全レジスタ保護のため c = TL が保持されている)
         push    hl
-        ld      a,c
-        push    bc
-        push    ix
+        ld      hl,TMP_CH_TL
+        ld      a,l
+        add     a,e
+        ld      l,a
+        jr      nc,aft_fbtl_nc
+        inc     h
+aft_fbtl_nc:
+        ld      (hl),c
         pop     hl
-        ld      bc,CH_TL
-        add     hl,bc
-        ld      c,e
-        add     hl,bc
-        ld      (hl),a
-        pop     bc
-        pop     hl
-        pop     de
-        pop     hl
-        push    hl
-        push    de
-        ; reg 0x80+op*8+ch = (KS << 6) | AR   <- p6, p0
-        ld      a,(hl)
-        and     0x1F
+        ld      a,(iy+6)
+        rrca
+        rrca
+        and     0xC0
         ld      c,a
-        push    bc
-        ld      bc,6
-        add     hl,bc
-        ld      a,(hl)
-        and     0x03
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        pop     bc
+        ld      a,(iy+0)
+        and     0x1F
         or      c
         ld      c,a
-        ld      b,0x80
-        call    aft_reg
+        ld      a,0x80
+        add     a,b
         call    write_fm
-        pop     de
-        pop     hl
-        push    hl
-        push    de
-        ; reg 0xA0+op*8+ch = D1R   <- p1
-        ld      bc,1
-        add     hl,bc
-        ld      a,(hl)
+        ld      a,(iy+1)
         and     0x1F
         ld      c,a
-        ld      b,0xA0
-        call    aft_reg
+        ld      a,0xA0
+        add     a,b
         call    write_fm
-        pop     de
-        pop     hl
-        push    hl
-        push    de
-        ; reg 0xC0+op*8+ch = (DT2 << 6) | D2R   <- p9, p2
-        ld      bc,2
-        add     hl,bc
-        ld      a,(hl)
-        and     0x1F
+        ld      a,(iy+9)
+        rrca
+        rrca
+        and     0xC0
         ld      c,a
-        push    bc
-        ld      bc,7
-        add     hl,bc                   ; p2 + 7 = p9
-        ld      a,(hl)
-        and     0x03
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
-        pop     bc
+        ld      a,(iy+2)
+        and     0x1F
         or      c
         ld      c,a
-        ld      b,0xC0
-        call    aft_reg
+        ld      a,0xC0
+        add     a,b
         call    write_fm
-        pop     de
-        pop     hl
-        push    hl
-        push    de
-        ; reg 0xE0+op*8+ch = (D1L << 4) | RR   <- p4, p3
-        ld      bc,3
-        add     hl,bc                   ; p3
-        ld      a,(hl)
+        ld      a,(iy+4)
+        rlca
+        rlca
+        rlca
+        rlca
+        and     0xF0
+        ld      c,a
+        ld      a,(iy+3)
         and     0x0F
-        ld      c,a
-        inc     hl                      ; p4
-        ld      a,(hl)
-        and     0x0F
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,a
         or      c
         ld      c,a
-        ld      b,0xE0
-        call    aft_reg
+        ld      a,0xE0
+        add     a,b
         call    write_fm
-        pop     de
-        pop     hl
         ld      bc,11
-        add     hl,bc                   ; 次オペレータの p0 へ
+        add     iy,bc
         inc     e
         ld      a,e
         cp      4
-        jp      c,aft_op
+        jp      c,aft_fb_op
+        ld      a,(TMP_CH_TL)
+        ld      (ix+CH_TL),a
+        ld      a,(TMP_CH_TL+1)
+        ld      (ix+CH_TL+1),a
+        ld      a,(TMP_CH_TL+2)
+        ld      (ix+CH_TL+2),a
+        ld      a,(TMP_CH_TL+3)
+        ld      (ix+CH_TL+3),a
+
+aft_finish:
+        pop     iy
         pop     hl
         pop     de
         pop     bc
         pop     af
         ret
 
-; ---- レジスタ番号計算: a = b + slot(op)*8 + ch (b = ベース、e = 論理op (0=M1,1=C1,2=M2,3=C2)、d = ch)
-;      OPM ハードウェアレジスタ順 (+00h=M1, +08h=M2, +10h=C1, +18h=C2) へ変換する
-aft_reg:
-        ld      a,e
-        cp      1
-        jr      z,aft_reg_c1
-        cp      2
-        jr      z,aft_reg_m2
-        jr      aft_reg_calc
-aft_reg_c1:
-        ld      a,2
-        jr      aft_reg_calc
-aft_reg_m2:
-        ld      a,1
-aft_reg_calc:
-        add     a,a
-        add     a,a
-        add     a,a
-        add     a,b
-        add     a,d
-        ret
+aft_slot_tbl:
+        db      0, 16, 8, 24
 
 ; ---- FM 音色テーブルのエントリアドレス: e = 音色番号 -> hl = 絶対アドレス
 fmtone_addr:
@@ -1927,6 +2542,9 @@ venv_frame:
         ld      c,(hl)                  ; c = len
         inc     hl
         ld      b,(hl)                  ; b = loop
+        inc     hl
+        ld      e,(hl)                  ; e = release (entry+2 を事前保持し 2 回目 venv_addr を省略)
+        inc     hl                      ; hl = values 先頭 (entry+3)
         ld      a,c
         or      a
         jr      nz,vf_have
@@ -1947,6 +2565,7 @@ vf_have:
         jr      z,vf_exit               ; ノート外 (非リリース) は何もしない
 vf_write:
         ; att = 15 - values[min(pos, len-1)]
+        push    de                      ; [rel] release(e) 退避
         ld      a,(ix+CH_VPOS)
         cp      c
         jr      c,vf_pos
@@ -1955,13 +2574,12 @@ vf_write:
 vf_pos:
         ld      d,0
         ld      e,a
-        add     hl,de                   ; entry+1+pos
-        inc     hl
-        inc     hl                      ; entry+3+pos
+        add     hl,de                   ; values + pos
         ld      a,15
         sub     (hl)
         ld      (ix+CH_ATT),a
         call    write_att
+        pop     de                      ; [rel] e = release
         ; 進行: リリース中は末尾ホールド / ノート中のみループ付き前進
         ld      a,(ix+CH_VREL)
         or      a
@@ -1974,13 +2592,7 @@ vf_pos:
         jr      z,vf_exit
         ; ノート中のループ終端 = リリース位置 (有効時) / 末尾
         ; リリース区間 (> 以降) はノートオフ後のみ再生する
-        push    bc
-        ld      e,(ix+CH_VENV)
-        call    venv_addr               ; hl = entry (a, b, c, e 破壊)
-        inc     hl
-        inc     hl                      ; entry+2 = release
-        ld      a,(hl)
-        pop     bc
+        ld      a,e
         cp      c
         jr      nc,vf_le                ; release >= len (255 含む) -> 終端 = len
         ld      c,a                     ; 終端 = release
@@ -2046,8 +2658,17 @@ pf2_pos:
         ld      e,(hl)
         inc     hl
         ld      d,(hl)
+        ld      a,e
+        cp      (ix+CH_PVAL)
+        jr      nz,pf2_changed
+        ld      a,d
+        cp      (ix+CH_PVAL+1)
+        jr      z,pf2_nochg
+pf2_changed:
         ld      (ix+CH_PVAL),e
         ld      (ix+CH_PVAL+1),d
+        ld      (ix+CH_PDIRTY),1
+pf2_nochg:
         ; 進行 (常にループ付き前進)
         ld      a,(ix+CH_PPOS)
         inc     a
@@ -2069,14 +2690,18 @@ pf2_exit:
 ; ---- スイープ / ディチューン / PENV を音源レジスタへ反映 (IX = チャンネル)
 ;      pitchUp = detune + pval + スイープ累積 (C# ApplyPitchFrame と同一。+ = 音程上昇)
 pitch_frame:
-        ; ノート発音中のみ (C# _noteOn 相当: ゲート残りあり。
-        ;  len はノート最終フレームで 0 になるが発音 (ピッチ適用) はゲート終端まで継続する)
+        ; ノート発音中のみ
         ld      a,(ix+CH_GATE)
         or      (ix+CH_GATE+1)
         ret     z
         ld      a,(ix+CH_FLAGS)
         and     0x03
         ret     nz                      ; ノイズ (bit1) はピッチ適用外
+        ; スイープ無効かつ PENV / DETUNE に変化がないフレームは完全にスキップ
+        ld      a,(ix+CH_SWEEP)
+        or      (ix+CH_PDIRTY)
+        ret     z
+        ld      (ix+CH_PDIRTY),0
         push    bc
         push    de
         push    hl
@@ -2274,23 +2899,19 @@ es_nofm:
 ; ---- ワーククリア (CB_STATUS+1 .. ループスタック末尾)
 ; ---- CB_STATUS は Player 設定済みの L ループビット (bit1) を保持するためクリアしない
 init_work:
+        ; CB_STATUS+1 .. CH_BLOCKS-1 (0xB001-0xB05F) をクリア
         ld      hl,CB_STATUS+1
         ld      de,CB_STATUS+2
-        ld      bc,LSTACK_BASE+408-CB_STATUS-2
+        ld      bc,CH_BLOCKS-CB_STATUS-2
         ld      (hl),0
         ldir
-        ; 既定値: 音量 15 (最大) / att 15 (無音)
-        ld      ix,CH_BLOCKS
-        ld      b,TRACK_COUNT
-iw_ch:
-        push    bc
-        ld      (ix+CH_VOLUME),15
-        ld      (ix+CH_ATT),15
-        ld      (ix+CH_FVOL),127        ; @v 音量初期値 (最大音量)
-        ld      de,CH_TOTAL
-        add     ix,de
-        pop     bc
-        djnz    iw_ch
+        ; BUF_STAGE_MODE .. BUF_STAGE_END-1 (0xB4A0-0xB4DF, FM_CACHE_FLG 含む) をクリア
+        ld      hl,BUF_STAGE_MODE
+        ld      de,BUF_STAGE_MODE+1
+        ld      bc,BUF_STAGE_END-BUF_STAGE_MODE-1
+        ld      (hl),0
+        ldir
+        ; (CH_BLOCKS は続く init_ch_regs で全必要フィールドを初期化するため 1088B LDIR を省略)
         ret
 
 ; ---- 音源初期化 (PSG x2 全消音 + BEEP ゲート OFF。FM は init_ch_regs で初期化)
@@ -2318,30 +2939,48 @@ mute_psg:
 init_ch_regs:
         push    af
         push    bc
+        push    de
         push    hl
-        ld      (ix+CH_LEN),0
-        ld      (ix+CH_LEN+1),0
-        ld      (ix+CH_GATE),0
-        ld      (ix+CH_GATE+1),0
+        ld      e,a                     ; e = トラック番号
+        xor     a
+        ld      (ix+CH_LEN),a
+        ld      (ix+CH_LEN+1),a
+        ld      (ix+CH_GATE),a
+        ld      (ix+CH_GATE+1),a
+        ld      (ix+CH_NOTE),a
+        ld      (ix+CH_TRANS),a
+        ld      (ix+CH_LDEPTH),a
+        ld      (ix+CH_FLAGS),a
+        ld      (ix+CH_NOISE),a         ; N1/N2 以外は統合解除 (P3/P6 初期値 = @IN0)
+        ld      (ix+CH_HINT),a
+        ld      (ix+CH_VPOS),a
+        ld      (ix+CH_VREL),a
+        ld      (ix+CH_PPOS),a
+        ld      (ix+CH_PVAL),a
+        ld      (ix+CH_PVAL+1),a
+        ld      (ix+CH_SWEEP),a
+        ld      (ix+CH_DETUNE),a
+        ld      (ix+CH_DETUNE+1),a
+        ld      (ix+CH_PITCH),a
+        ld      (ix+CH_PITCH+1),a
+        ld      (ix+CH_BASEP),a
+        ld      (ix+CH_BASEP+1),a
+        ld      (ix+CH_TONE),a
+        ld      (ix+CH_ALGFB),a
+        ld      (ix+CH_FMODE),a         ; 初期モード: v (オフセット = att * 8)
+        ld      (ix+CH_TL),a            ; 音色 TL 初期値 (音色未指定 = 全 OP 0)
+        ld      (ix+CH_TL+1),a
+        ld      (ix+CH_TL+2),a
+        ld      (ix+CH_TL+3),a
+        ld      (ix+CH_PDIRTY),a
         ld      (ix+CH_ATT),15
-        ld      (ix+CH_TRANS),0
-        ld      (ix+CH_LDEPTH),0
-        ld      (ix+CH_FLAGS),0
-        ld      (ix+CH_NOISE),0         ; N1/N2 以外は統合解除 (P3/P6 初期値 = @IN0)
-        ld      (ix+CH_HINT),0
         ld      (ix+CH_VOLUME),15
         ld      (ix+CH_VENV),0xFF       ; エンベロープ未使用
         ld      (ix+CH_PENV),0xFF
-        ld      (ix+CH_SWEEP),0
-        ld      (ix+CH_ALGFB),0
         ld      (ix+CH_PAN),3           ; 初期定位: 左右出力 (p3 相当)
         ld      (ix+CH_FVOL),127        ; @v 音量初期値 (最大音量)
-        ld      (ix+CH_FMODE),0         ; 初期モード: v (オフセット = att * 8)
-        ld      (ix+CH_TL),0            ; 音色 TL 初期値 (音色未指定 = 全 OP 0)
-        ld      (ix+CH_TL+1),0
-        ld      (ix+CH_TL+2),0
-        ld      (ix+CH_TL+3),0
-        cp      3                       ; a = トラック番号 ( xor a 等で壊さないこと )
+        ld      a,e
+        cp      3                       ; a = トラック番号
         jr      c,icr_psg1              ; 0-2
         jr      z,icr_n1                ; 3
         cp      7
@@ -2354,13 +2993,36 @@ init_ch_regs:
         ld      (ix+CH_PORT),a          ; FM チャンネル番号 (0-7)
         ld      (ix+CH_DCSG),0
         ld      (ix+CH_FLAGS),8         ; bit3 = FM
-        ; C# TrackSequencer.Reset (KeyOff) 相当の初期レジスタ出力:
+        ; C# TrackSequencer.Reset (KeyOff) 相当の初期レジスタ直接出力:
         ; TL = att(15) * 8 = 120 を 4 op へ + Key Off レジスタ (0x08 = ch)
-        call    write_att
-        ld      a,(ix+CH_PORT)
-        ld      c,a
+        ld      e,a                     ; e = ch (0-7)
+        ld      d,120
+        ld      bc,FM_ADDR_IO           ; 0x0708
+        ld      a,0x60
+        add     a,e
+        out     (c),a
+        inc     c
+        out     (c),d
+        dec     c
+        add     a,0x08                  ; 0x68+ch
+        out     (c),a
+        inc     c
+        out     (c),d
+        dec     c
+        add     a,0x08                  ; 0x70+ch
+        out     (c),a
+        inc     c
+        out     (c),d
+        dec     c
+        add     a,0x08                  ; 0x78+ch
+        out     (c),a
+        inc     c
+        out     (c),d
+        dec     c
         ld      a,0x08
-        call    write_fm
+        out     (c),a
+        inc     c
+        out     (c),e
         jr      icr_done
 icr_psg1:
         ld      (ix+CH_PORT),PSG1_IO
@@ -2389,6 +3051,7 @@ icr_beep:
         ld      (ix+CH_FLAGS),4
 icr_done:
         pop     hl
+        pop     de
         pop     bc
         pop     af
         ret
