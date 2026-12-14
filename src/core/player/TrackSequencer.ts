@@ -446,9 +446,12 @@ export class TrackSequencer {
       this.noiseRateHint = DcsgChip.noiseRateForNote(note + this.transpose);
       this.applyNoiseMode();
     } else if (this.dcsg !== null) {
-      // トーン (P1-P6)。統合モード中の P3 / P6 も tone2 レジスタへ音程を書き、
-      // ノイズシフトクロック (= 音程 × 16) を駆動する
-      this.basePeriod = this.periodFor(freq);
+      // トーン (P1-P6)。統合モード中の P3 / P6 は tone2 へ 15 倍周波数の period を書き込み、
+      // 15-bit 周期ノイズの基本波が音符の音程と一致するように駆動する
+      this.basePeriod =
+        this.isDcsgTone3 && this.noiseIntegrate !== 0
+          ? DcsgChip.noiseIntegratePeriodForFrequency(freq)
+          : this.periodFor(freq);
       this.applyPitchFrame();
     }
 
@@ -466,7 +469,7 @@ export class TrackSequencer {
 
   /**
    * トーン 3 のノイズ統合モード (@IN) をレジスタへ反映する (P3 / P6 トラック用)。
-   * 統合中はノイズチャンネルが tone2 の周波数レジスタ (= 音符の音程 × 16) で駆動され、
+   * 統合中はノイズチャンネルが tone2 の周波数レジスタ (= 目標音程 × 15) で 1 倍駆動され、
    * 減衰もノイズチャンネルへ切り替わる (writeAttenuation)。トーン 3 自体は無音化する。
    */
   private applyNoiseIntegrate(): void {

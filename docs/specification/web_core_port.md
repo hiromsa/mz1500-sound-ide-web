@@ -135,34 +135,20 @@ C# の partial class (1 クラス複数ファイル) は、TS では 1 ファイ
   また TRACK_END / 不明命令時はリリース再始動 (`do_keyoff`) ではなく無音固定
   (TS `TrackSequencer.silence()` / asm `end_silence`) とする。終了後に演奏フレームが
   進まないため、リリース再始動すると音量が復帰したまま持ち越されるため。
-- **意図的な C# からの差分 (2026-09-08): DCSG ノイズ LFSR のフィードバックを XOR に修正**。
-  C# 版は white ノイズのフィードバックを `bit0 AND bit3` で実装しており、15bit LFSR が
-  白噪開始から数ステップで `0x0000` (吸引点) に落ちて bit0 固定の DC 出力
-  (reference.json の `dcsgNoiseSamples` が全標本 -0.25 定常であることが証拠) となり、
-  実際の音は約 0.3ms で無音化する。実機 SN76489AN の正仕様は `bit0 XOR bit3`
-  (TMS 系 15bit LFSR、periodic = bit0 パススルー) であるため、TS 版は XOR へ修正した
-- **意図的な C# からの差分 (2026-09-08): DCSG ノイズ LFSR のフィードバックを XOR かつ 16bit 化**。
-  C# 版は white ノイズのフィードバックを `bit0 AND bit3` で実装しており、15bit LFSR が
-  白噪開始から数ステップで `0x0000` (吸引点) に落ちて bit0 固定の DC 出力
-  (reference.json の `dcsgNoiseSamples` が全標本 -0.25 定常であることが証拠) となり、
-  実際の音は約 0.3ms で無音化する。実機 SN76489AN の正仕様は
-  **16bit シフトレジスタ (bit15 挿入) で white = `bit0 XOR bit3` / periodic = `bit0`**
-  であるため、TS 版は XOR かつ 16bit へ修正した (`DcsgChip.shiftLfsr`、初期値 0x8000)。
-  なお 15bit (bit14 挿入) のまま XOR にした場合もタップ (0,3) が最大長から外れ
-  **63 ステップの短循環 (約 890Hz のブザー音)** となるため、16bit 化は必須
-  (周期検証テスト: white > 30000 ステップ / periodic = 16 ステップ)。
-  C# 標本との一致検証テスト (`renders the same noise samples
-  as the C# reference`) は意図的差分として `it.skip` (理由コメント付き)。C# 本体側も
-  同バグのため将来修正する際は reference.json 再生成 + 本テストの skip 解除で再照合可能。
+- **意図的な C# からの差分 (2026-09-08 / 2026-12-14 実機仕様統一): DCSG ノイズ LFSR とクロックを TI SN76489AN 実機準拠へ統一**。
+  C# 版の白噪 AND フィードバック不具合修正に伴い一時 16bit (`bit0 ^ bit3` / 初期値 `0x8000`) としていた実装を、
+  実機 TI SN76489AN 準拠の **15bit LFSR (`bit14` 挿入・初期値 `0x4000`・white = `bit0 XOR bit1` / periodic = `bit0`)** および
+  **実機シフトクロック (rate 0/1/2 = `Clock/512` / `Clock/1024` / `Clock/2048`、rate 3 = `tone2` 1 倍連動)** へ統一した。
+  あわせて `@IN` 統合中は Z80 ドライバ (`note_dcntbl`)・`TrackSequencer`・`KeyboardSoundEngine` の全経路で
+  `tone2` へ目標音程 × 15 の周期を設定し、実機でも MML どおりの音程 (15 分周) が鳴るようにした。
+  C# 標本との一致検証テスト (`renders the same noise samples as the C# reference`) は意図的差分として引き続き `it.skip`。
 - **意図的な C# からの差分 (2026-09-08): DCSG ノイズ出力への帯域制限フィルタ追加**。
-  ノイズシフトクロック (55.9〜223.7kHz) は音声ナイキスト (24kHz) を大きく超えるため、
-  ビット列をそのまま標本化すると折り返し雑音 (エイリアス) が金属的な高音として聞こえる。
-  実機はアナログ出力段で高域が減衰するため、TS 版は `DcsgChip.renderSample` のノイズ出力に
-  **2 段 1-pole LPF + RMS 補正ゲイン + DC ブロック (30Hz / 出力コンデンサ相当)** を追加した
+  実機アナログ出力段の帯域特性を近似するため、TS 版は `DcsgChip.renderSample` のノイズ出力に
+  **2 段 1-pole LPF (DC ゲイン 1.0) + DC ブロック (30Hz / 出力コンデンサ相当)** を追加した
   (カットオフはホワイトノイズのみ分周モード連動: rate 0/3 = 8kHz / 1 = 4kHz / 2 = 2kHz。
   周期ノイズは基本波が音の高さのため固定 8kHz。仮想キーボード
   `virtualSynth.ts` も `DcsgChip.lpfCutoffForRate` で同一基準)。
-  効果は隣接標本差平均で検証 (無フィルタ ≈ 1.0 → 0.12、テスト `attenuates the alias high band`)。
+  効果は隣接標本差平均で検証 (テスト `attenuates the alias high band`)。
 - **意図的な C# からの差分 (2026-09-09): 専用ノイズトラックの分周ヒントを音名ベースへ変更**。
   C# 版は `TrackSequencer.cs` の周波数しきい値 (`freq < 40000 ? 2 : freq < 80000 ? 1 : 0`) のため
   実用音域で常に rate 2 に丸まり、c/e/g の 3 段階が聞こえなかった。本 IDE は C# 版リファレンス

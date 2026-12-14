@@ -1112,6 +1112,7 @@ pfm_nsave:
         ret
 
 ; ---- DCSG tone: period テーブル -> ベース値保存 + レジスタ出力
+;      P3/P6 統合モード (CH_DCSG == 2 かつ CH_NOISE != 0) 中は 15 倍周波数テーブルを使用
 play_dcs:
         push    bc
         push    de
@@ -1120,6 +1121,14 @@ play_dcs:
         ld      h,0
         add     hl,hl                   ; hl = note*2
         ld      de,note_dctbl
+        ld      a,(ix+CH_DCSG)
+        cp      2
+        jr      nz,pd_tbl
+        ld      a,(ix+CH_NOISE)
+        or      a
+        jr      z,pd_tbl
+        ld      de,note_dcntbl          ; @IN 統合時は 15 倍周波数の周期テーブルを参照
+pd_tbl:
         add     hl,de
         ld      e,(hl)
         inc     hl
@@ -2387,9 +2396,11 @@ icr_done:
 ; ============================================================================
 ; 周波数テーブル (ノート 0-127、セミトーン絶対値 A4 = 69 = 440Hz)
 ;   note_dctbl:    DCSG トーン period (10bit)
+;   note_dcntbl:   DCSG @IN (トーン 3 ノイズ統合) 用 period (15 倍周波数, 10bit)
 ;   note_beep_tbl: 8253 Ch.0 カウンタ値 (16bit)
 ; ============================================================================
         dctbl   note_dctbl, 0, 127
+        dcntbl  note_dcntbl, 0, 127
         beeptbl note_beep_tbl, 0, 127
 
 ; ---- MZSD 音楽データはこの位置に配置される (統合環境が書き込む)

@@ -22,7 +22,7 @@ export class DcsgChip {
 
   private noiseRate = 0; // 0-2 = 分周 1/2/4、3 = tone2 連動
 
-  private lfsr = 0x8000;
+  private lfsr = 0x4000;
 
   private lfsrTimer = 0;
 
@@ -44,9 +44,6 @@ export class DcsgChip {
   /** 1-pole LPF の 1 標本あたり係数。 */
   private noiseFilterK = 0;
 
-  /** LPF による RMS 減衰を補正するゲイン。 */
-  private noiseFilterGain = 1;
-
   /** DC ブロックの 1 標本あたり係数。 */
   private noiseDcBlockK = 0;
 
@@ -64,6 +61,8 @@ export class DcsgChip {
   setNoiseControl(white: boolean, rate: number): void {
     this.noiseWhite = white;
     this.noiseRate = clampInt(rate, 0, 3);
+    // 実機 SN76489AN のノイズ制御レジスタ書き込み時は LFSR を初期状態へリセットする
+    this.lfsr = 0x4000;
   }
 
   /**
@@ -79,7 +78,7 @@ export class DcsgChip {
   /**
    * 非連動ノイズの分周モード (0-2) に対応する出力 LPF カットオフ (Hz)。
    * ホワイトノイズは低いレートほど沈んだ音 (2 / 4 / 8kHz)。周期ノイズは基本波
-   * (= シフトクロック / 16) 自体が音の高さのため固定 8kHz のまま (rate 差は基本波で決まる)。
+   * (= シフトクロック / 15) 自体が音の高さのため固定 8kHz のまま (rate 差は基本波で決まる)。
    */
   static lpfCutoffForRate(rate: number, white: boolean): number {
     if (!white) {
@@ -96,10 +95,18 @@ export class DcsgChip {
     }
   }
 
-  /** 非連動ノイズの分周モード (0-2) における周期ノイズ基本波 (Hz) (= シフトクロック / 16)。 */
+  /** 非連動ノイズの分周モード (0-2) における周期ノイズ基本波 (Hz) (= シフトクロック / 15)。 */
   static periodicCenterForRate(rate: number): number {
-    return DcsgChip.ClockHz / 256.0 / 2 ** clampInt(rate, 0, 2);
+    return (
+      DcsgChip.ClockHz
+      / 512.0
+      / DcsgChip.NoiseIntegrateFrequencyMultiplier
+      / 2 ** clampInt(rate, 0, 2)
+    );
   }
+
+  /** 実機 SN76489AN 15-bit 周期ノイズの分周比 (tone2 周波数 ÷ 15 が基本波になる)。 */
+  static readonly NoiseIntegrateFrequencyMultiplier = 15;
 
   /** 音名 (オクターブ内の 12 半音、c = 0) → 分周レート。 */
   private static readonly noiseRateByDegree: readonly number[] = [
@@ -126,8 +133,19 @@ export class DcsgChip {
    */
   static tonePeriodForFrequency(frequency: number): number {
     const safeFrequency = Math.max(frequency, 1.0);
-    const period = Math.round(DcsgChip.ClockHz / 32.0 / safeFrequency) - 1;
+    const period = Math.round(DcsgClockDivisorFromHz(safeFrequency)) - 1;
     return Math.min(DcsgChip.MaxTonePeriod, Math.max(0, period));
+  }
+
+  /**
+   * 目標の発音周波数 (Hz) → @IN (トーン 3 ノイズ統合) 用 10bit トーン周期レジスタ値 (1-1023)。
+   * 実機 SN76489AN は tone2 出力を 1 倍のまま LFSR へ供給し 15-bit 周期ノイズは 15 分周となるため、
+   * 目標音程 f を鳴らすには tone2 を f × 15 で駆動する (値 0 は実機で 1024 分周となるため下限 1)。
+   */
+  static noiseIntegratePeriodForFrequency(frequency: number): number {
+    const targetToneFrequency = Math.max(frequency, 1.0) * DcsgChip.NoiseIntegrateFrequencyMultiplier;
+    const period = Math.round(DcsgClockDivisorFromHz(targetToneFrequency)) - 1;
+    return Math.min(DcsgChip.MaxTonePeriod, Math.max(1, period));
   }
 
   /** トーン周期レジスタ値 → 実際の出力周波数 (Hz)。 */
@@ -175,17 +193,17 @@ export class DcsgChip {
     return DcsgChip.ClockHz / 32.0 / (this.tonePeriod[channel] + 1);
   }
 
-  /** ノイズシフトクロック (Hz)。 */
+  /** ノイズシフトクロック (Hz)。実機 SN76489AN 準拠: Clock/512, /1024, /2048, tone2 (1倍連動)。 */
   get noiseClock(): number {
     switch (this.noiseRate) {
       case 0:
-        return DcsgChip.ClockHz / 16.0 / 1.0;
+        return DcsgChip.ClockHz / 512.0;
       case 1:
-        return DcsgChip.ClockHz / 16.0 / 2.0;
+        return DcsgChip.ClockHz / 1024.0;
       case 2:
-        return DcsgChip.ClockHz / 16.0 / 4.0;
+        return DcsgChip.ClockHz / 2048.0;
       default:
-        return this.toneFrequency(2) * 16.0; // tone2 連動
+        return this.toneFrequency(2); // tone2 出力そのもの (1 倍連動)
     }
   }
 
@@ -223,9 +241,7 @@ export class DcsgChip {
           this.shiftLfsr();
         }
 
-        // 実機のアナログ出力段を近似し、シフトクロック (55.9〜223.7kHz) が
-        // 音声帯域を大きく超えることによるエイリアス高音 (折り返し雑音) を減衰する。
-        // 2 段 1-pole LPF + RMS 補正 + DC ブロック (出力コンデンサ相当)。
+        // 実機のアナログ出力段を近似する 2 段 1-pole LPF (DC ゲイン 1.0) + DC ブロック (出力コンデンサ相当)。
         // LPF カットオフは分周モード連動 (rate 0/3 = 8kHz / 1 = 4kHz / 2 = 2kHz) で、
         // 音名 3 段階 (c/e/g) が明るさの違いとして聞こえるようにしている。
         const lpfCutoff = DcsgChip.lpfCutoffForRate(this.noiseRate, this.noiseWhite);
@@ -233,8 +249,6 @@ export class DcsgChip {
           this.noiseFilterRate = sampleRate;
           this.noiseFilterCutoff = lpfCutoff;
           this.noiseFilterK = 1 - Math.exp((-2 * Math.PI * lpfCutoff) / sampleRate);
-          // 2 段 1-pole の白色入力に対する RMS 減衰 (= k / (2 - k)) を補正する
-          this.noiseFilterGain = (2 - this.noiseFilterK) / this.noiseFilterK;
           this.noiseDcBlockK = 1 - Math.exp((-2 * Math.PI * NoiseDcBlockCutoffHz) / sampleRate);
         }
 
@@ -244,7 +258,7 @@ export class DcsgChip {
 
         // DC ブロック: 周期ノイズ (bit0 循環) の DC 成分を実機の出力コンデンサ相当で除去する
         this.noiseDcBlock += (this.noiseFilter2 - this.noiseDcBlock) * this.noiseDcBlockK;
-        mix += (this.noiseFilter2 - this.noiseDcBlock) * this.noiseFilterGain * noiseGain;
+        mix += (this.noiseFilter2 - this.noiseDcBlock) * noiseGain;
       }
     } else {
       this.lfsrTimer = 0;
@@ -260,16 +274,16 @@ export class DcsgChip {
   }
 
   private shiftLfsr(): void {
-    // SN76489AN 相当の 16bit LFSR: white = bit0 XOR bit3、periodic = bit0 を bit15 へフィードバック。
-    // (AND フィードバックで実装すると LFSR が 0x0000 へ吸引され、
-    //  白噪が数ミリ秒で永久無音化するため XOR が正仕様。
-    //  また 15bit レジスタ + bit14 挿入ではタップ (0,3) が最大長から外れて
-    //  63 ステップの短い循環 (= 約 890Hz のブザー音) になるため、実機と同じ 16bit とする。
-    //  C# オリジナルは AND 実装のため意図的な差分 — web_core_port.md §3.1 参照)
+    // TI SN76489AN 実機準拠の 15bit LFSR:
+    // white = bit0 XOR bit1 (最大周期 32767)、periodic = bit0 (周期 15) を bit14 (0x4000) へ挿入する。
     const bit0 = this.lfsr & 1;
-    const bit = this.noiseWhite ? bit0 ^ ((this.lfsr >> 3) & 1) : bit0;
-    this.lfsr = (this.lfsr >> 1) | (bit << 15);
+    const bit = this.noiseWhite ? bit0 ^ ((this.lfsr >> 1) & 1) : bit0;
+    this.lfsr = (this.lfsr >> 1) | (bit << 14);
   }
+}
+
+function DcsgClockDivisorFromHz(frequency: number): number {
+  return DcsgChip.ClockHz / 32.0 / frequency;
 }
 
 /** 減衰量 1 ステップあたりの dB (2dB/step)。 */
@@ -277,9 +291,8 @@ const AttenuationStepDb = 2.0;
 
 /**
  * ノイズ出力のローパスカットオフ上限 (Hz)。
- * 実機のアナログ出力段 (RC LPF) を近似し、ノイズシフトクロック (55.9〜223.7kHz) が
- * 音声帯域 (ナイキスト 24kHz) を大きく超えることによるエイリアス高音 (折り返し雑音) を
- * 減衰する。rate 0 / 3 (最も明るい分周モード) のカットオフであり、rate 1 / 2 は
+ * 実機のアナログ出力段 (RC LPF) を近似し、矩形エッジの過剰な高域を減衰する。
+ * rate 0 / 3 (最も明るい分周モード) のカットオフであり、rate 1 / 2 は
  * `lpfCutoffForRate` により 4kHz / 2kHz へ下げて音名 3 段階 (c/e/g) の明るさ差を作る。
  * 仮想キーボード (virtualSynth.ts) も同一基準 (`DcsgChip.lpfCutoffForRate`) を使用する。
  */

@@ -37,10 +37,10 @@ MZ-1500 は SN76489AN (DCSG) を 2 個搭載:
 
 ### 2.2 ノイズ生成回路 (LFSR)
 
-SN76489AN のノイズは 16bit シフトレジスタ (LFSR) で生成:
+SN76489AN のノイズは **15bit シフトレジスタ (LFSR)** で生成:
 
-- **ホワイトノイズ**: フィードバック = `bit0 XOR bit3` → 最大長系列 (周期 65535 ステップ)。「シャー」という広帯域ノイズ
-- **周期ノイズ (Periodic)**: フィードバック = `bit0` (1 ビット循環) → **16 ステップ周期**の短い循環。シフトクロックを f とすると f/16 の「キーン」という金属音
+- **ホワイトノイズ**: フィードバック = `bit0 XOR bit1` → bit14 挿入の最大長系列 (周期 32,767 ステップ)。「シャー」という広帯域ノイズ
+- **周期ノイズ (Periodic)**: フィードバック = `bit0` (1 ビット循環) → **15 ステップ周期**の短い循環 (デューティ比 1/15 のパルス列)。シフトクロックを f とすると f/15 の金属的・硬質な音
 
 出力は LFSR の bit0 (±1 の矩形)。
 
@@ -50,13 +50,14 @@ LFSR を 1 ステップ進めるクロックはノイズ制御レジスタの下
 
 | rate | シフトクロック | periodic の音の高さ |
 |---|---|---|
-| 0 | Clock/16 = 223.7 kHz | 約 14.0 kHz |
-| 1 | Clock/32 = 111.9 kHz | 約 7.0 kHz |
-| 2 | Clock/64 = 55.9 kHz | **約 3.5 kHz** (最も低い) |
-| 3 | **tone2 周波数 × 16** (連動) | **音符の音程** と等しくなる |
+| 0 | Clock/512 = 6.99 kHz | 約 466 Hz |
+| 1 | Clock/1024 = 3.50 kHz | 約 233 Hz |
+| 2 | Clock/2048 = 1.75 kHz | **約 117 Hz** (最も低い) |
+| 3 | **tone2 周波数 × 1** (連動) | **tone2 ÷ 15** (ドライバが目標音程×15をtone2へ書込 → **音符どおりの高さ**) |
 
 - rate 0〜2 は「固定クロック」。音名 3 段階 (§3.3) で選択され、連続的な音程追従はしない
-- **rate 3 が「3ch (P3/P6) との同期」**: 同一 PSG 内の tone2 (P3 または P6 の音程レジスタ) の出力で LFSR が駆動される。tone2 が音程 f で鳴っていれば LFSR は f × 16 でシフト → periodic の基本波 = f、white の散らばりも f に比例
+- **rate 3 が「3ch (P3/P6) との同期」**: 同一 PSG 内の tone2 (P3 または P6 の音程レジスタ) の出力で LFSR が 1:1 駆動される。15-bit 周期ノイズは 15 分周 (= 約 4 オクターブ下) になるため、MML の `@IN` 統合中はドライバ側が目標音程 × 15 の周期テーブル (`note_dcntbl`) を tone2 へ書き込み、実機でも MML どおりの音階 (さらに通常トーンで出せない `o2` 以下の重低音域まで) を鳴らす。
+  (※高音域 `o4` 以降は分周値 `N` が小さくなるため実機ハードウェア特有の量子化誤差が大きくなる。ベース〜中低音域 `o1〜o3` で最も精度が高い)
 
 ### 2.4 SN76489 レジスタ (データポート 0xF2 / 0xF3 への書き込み)
 
@@ -96,7 +97,7 @@ LFSR を 1 ステップ進めるクロックはノイズ制御レジスタの下
 
 統合モード (`@IN1` / `@IN2`) 中の動作:
 
-1. **音符の音程 (`cdefgab`) が自身の周波数レジスタ (tone2) へ書かれる** — 通常の P3/P6 演奏と同一経路 (ノイズシフトクロック = 音程 × 16)
+1. **目標音程 × 15 の周期値が自身の周波数レジスタ (tone2) へ書かれる** — `DcsgChip.noiseIntegratePeriodForFrequency` / `note_dcntbl` を使用 (15-bit LFSR で 1/15 分周され音符どおりの高さになる。通常トーンでは出せない `o2` 以下の重低音も発音可能)
 2. **発音はノイズチャンネルへ切り替わる**: トラックの音量 `v` (0-15) はノイズ減衰レジスタへ適用され、**トーン 3 自体は無音化する** (減衰 15 =「トーン 3 がノイズに乗っ取られる」)
 3. ゲートオフ / 休符でノイズ減衰も 15 へ戻る (`@VE` 適用中はエンベロープ値がノイズ減衰へ進行)
 4. `@IN0` で統合解除 → ノイズチャンネルを無音化して解放し、以後は通常のトーントラックとして動作
@@ -112,8 +113,8 @@ LFSR を 1 ステップ進めるクロックはノイズ制御レジスタの下
 
 | 音名 | c 〜 d# | e 〜 f# | g 〜 b |
 |---|---|---|---|
-| rate (シフトクロック) | 2 (55.9kHz) | 1 (111.9kHz) | 0 (223.7kHz) |
-| periodic の高さ | 約 3.5kHz (低) | 約 7kHz (中) | 約 14kHz (高) |
+| rate (シフトクロック) | 2 (1.75kHz) | 1 (3.50kHz) | 0 (6.99kHz) |
+| periodic の高さ | 約 117Hz | 約 233Hz | 約 466Hz |
 
 - 実装箇所: `DcsgChip.noiseRateForNote()` (SourceInterpreter / 仮想キーボードの共通規約) と
   実機ドライバ `mzsd_driver.asm` `play_noise` (`pn_rate_tbl`)。8bit 桁落ち (`& 0xff`) を含め両者は同一。
@@ -160,7 +161,7 @@ MML "@WN1" (N1) ─┐
                  ├─> MmlParser ──> NOISECTL flags ──> ドライバ
 MML "@IN1" (P3) ─┘                                     │
 音符 NOTE ───────────────────────────────────────────> ├─ N1/N2: hint 計算 → 0xE0|white<<2|rate 出力
-                                                       ├─ P3/P6 統合: tone2 へ period 書き込み (通常 NOTE 経路)
+                                                       ├─ P3/P6 統合: tone2 へ ×15 period 書き込み (note_dcntbl)
                                                        │             + ノイズ制御 0xE0|white<<2|3 出力
                                                        └─ 減衰: N1/N2 = ノイズ減衰 / P3 統合中 = ノイズ減衰 (tone2 は 15)
 ```
@@ -173,7 +174,7 @@ MML "@IN1" (P3) ─┘                                     │
     - `@IN1` / `@IN2` → `setNoiseControl(mode === 2, 3)` (波形 / tone2 連動 rate 3)
     - `@IN0` → ノイズ減衰を 15 (無音化) に戻し `writeAttenuation()` でトーン 3 減衰を復帰
 - `startNote` (ノイズ): `noiseRateHint` を音名 3 段階 (`DcsgChip.noiseRateForNote(note + transpose)`、§3.3) で更新 → `applyNoiseMode()`
-- `startNote` (トーン 3): 通常どおり tone2 へ period 書き込み (`applyPitchFrame`)。統合中も同一経路でノイズクロックが駆動される
+- `startNote` (トーン 3): 統合中は `DcsgChip.noiseIntegratePeriodForFrequency(freq)` (×15 周波数) で `basePeriod` を算出し tone2 へ書き込み (`applyPitchFrame`)。非統合時は通常の `periodFor(freq)`
 - `writeAttenuation`: 統合中 (`isDcsgTone3 && noiseIntegrate !== 0`) は `setAttenuation(3, att)` + `setAttenuation(2, 15)` (発音のノイズチャンネルへの切替)
 
 ### 4.4 実機ドライバ (`driver/mzsd_driver.asm`)
@@ -181,7 +182,7 @@ MML "@IN1" (P3) ─┘                                     │
 - `ev_noisectl`: flags を `CH_NOISE` へ保存後、ノイズトラックは `apply_noise` を即時呼び。トーン 3 (`CH_DCSG == 2`) は `apply_noise_integrate` を即時呼び:
   - 統合 ON: `0xE0 | (flags bit1 << 2) | 3` (flags 2 = white → bit2 / rate 3 = tone2 連動) を出力
   - 統合解除: ノイズ減衰 `0xFF` (無音) 出力 → `write_att` でトーン 3 減衰を通常へ復帰
-- `play_dcs` (トーン NOTE): 通常どおり tone2 の fine / coarse を出力 (統合中も同一経路 = ノイズクロックの音程書き込み)
+- `play_dcs` (トーン NOTE): `CH_DCSG == 2 && CH_NOISE != 0` のときは `note_dcntbl` (`dcntbl` ディレクティブ生成の 15 倍周波数テーブル) から period を引いて tone2 へ出力。非統合時は `note_dctbl` を参照
 - `play_noise`: 音名 (note + transpose) を `pn_rate_tbl` (12 バイト) へ折り返して hint を選択 (c〜d#→2 / e〜f#→1 / g〜b→0) → `apply_noise` (`0xE0|white<<2|rate`) → `write_att`
 - `write_att`: トーン 3 かつ `CH_NOISE != 0` (統合中) は **ノイズ減衰 (`0xF0|att`) に `CH_ATT` を出力し、トーン 3 減衰は `0xDF` (無音)**。それ以外は通常のチャンネル減衰
 - 初期値 (`init_ch_regs`): ノイズトラック (slot 3 / 7) は `CH_NOISE = 1` (white)、それ以外は `0` (P3/P6 = 統合解除)
@@ -191,14 +192,14 @@ MML "@IN1" (P3) ─┘                                     │
 
 ## 5. Web エミュレーション (DcsgChip) の固有実装
 
-`src/core/chips/DcsgChip.ts` のノイズ関連は以下のとおり (C# オリジナルからの意図的差分を含む — 詳細は [web_core_port.md](./web_core_port.md) §3.1):
+`src/core/chips/DcsgChip.ts` のノイズ関連は以下のとおり (実機 TI SN76489AN 準拠 — 詳細は [web_core_port.md](./web_core_port.md) §3.1):
 
-1. **LFSR は 16bit** (`bit15` 挿入、初期値 0x8000)。white = `bit0 XOR bit3`。
-   - C# 版は AND フィードバックのため白噪が即無音化するバグ、および 15bit 化すると 63 ステップの短循環 (約 890Hz のブザー音) になる問題を修正した差分実装
-2. **ノイズ出力に 2 段 1-pole LPF + RMS 補正 + DC ブロック (30Hz)** を実装。
-   - シフトクロック (55.9〜223.7kHz) が音声ナイキスト (24kHz) を超えることで生じる標本化エイリアス (金属的な高音) を、実機のアナログ出力段相当に減衰する
+1. **LFSR は 15bit** (`bit14` 挿入、初期値 `0x4000`)。white = `bit0 XOR bit1` (最大長周期 32,767)、periodic = `bit0` (周期 15)。ノイズ制御レジスタ書き込み時は実機同様 `0x4000` へリセットする。
+2. **シフトクロックは実機準拠**: rate 0/1/2 = `Clock/512` / `Clock/1024` / `Clock/2048` (約 6.99 / 3.50 / 1.75 kHz)、rate 3 = `tone2` 1 倍連動。
+3. **ノイズ出力に 2 段 1-pole LPF (DC ゲイン 1.0) + DC ブロック (30Hz)** を実装。
+   - 矩形エッジの過剰な高域を実機アナログ出力段相当に丸める
    - LPF カットオフはホワイトノイズのみ分周モード連動 (rate 0 / 3 = 8kHz / rate 1 = 4kHz / rate 2 = 2kHz)。音名 3 段階 (c/e/g) が明るさの違いとして聞こえる (§3.3)。周期ノイズは基本波自体が音の高さのため固定 8kHz
-3. 仮想キーボード (`src/utils/virtualSynth.ts`) のノイズは Web Audio 直結の別実装 (白噪 lowpass は分周レート連動 2/4/8kHz / 周期ノイズは分周レートの基本波 3.5/7/14kHz 中心の bandpass)。演奏経路 (PLAY) と音質基準・音名 3 段階規約を揃えてある (`DcsgChip.noiseRateForNote` 共通)
+4. 仮想キーボード (`src/utils/virtualSynth.ts`) のノイズも `KeyboardSoundEngine` 経由で `DcsgChip` へ直出力されるため、MML 演奏 (PLAY) と同一基準・同一音名 3 段階規約で発音する
 
 ---
 
@@ -230,9 +231,9 @@ P3 @IN0 v10 l4 c d e f
 
 ## 7. FAQ (よくある落とし穴)
 
-### Q1. `@WN0` を o4 c e g と書いても高さが大きく変わらない
+### Q1. `@WN0` を o4 c e g と書いても連続的な音階にならない
 
-**仕様どおり**。専用ノイズトラックのクロックは固定分周 3 段階しかなく、実用音域では常に最も低い rate 2 (periodic ≈ 3.5kHz) に丸められる。実機でも同じ。音階どおりの高さが必要なら `P3` / `P6` の `@IN` を使う (§1, §3.2, §3.3)。
+**仕様どおり**。専用ノイズトラックのクロックは固定分周 3 段階 (periodic ≈ 117 / 233 / 466 Hz) しかなく、オクターブを問わない 3 段階切替となる。音階どおりの高さが必要なら `P3` / `P6` の `@IN` を使う (§1, §3.2, §3.3)。
 
 ### Q2. `@IN1` を書いたのに波形が変わらない / `@IN` と `@WN` の違いは?
 

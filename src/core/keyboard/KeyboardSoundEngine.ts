@@ -431,7 +431,10 @@ export class KeyboardSoundEngine {
       chipIndex: slots.chipIndex,
       channel: kind === 'tone' ? slots.channel : 3,
       age: this.nextAge++,
-      basePeriod: DcsgChip.tonePeriodForFrequency(midiNoteFrequency(midiNote)),
+      basePeriod:
+        kind === 'integrate'
+          ? DcsgChip.noiseIntegratePeriodForFrequency(midiNoteFrequency(midiNote))
+          : DcsgChip.tonePeriodForFrequency(midiNoteFrequency(midiNote)),
       volume,
       volEnvValues,
       volEnv: volEnvValues

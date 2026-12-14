@@ -534,6 +534,7 @@ describe('Z80Driver 等価性 (SourceInterpreter vs Z80Driver)', () => {
       'P1 @VE0 o4 l8 [c d e f]2 @VE1 g2 e4',
       'P2 @EP0 o3 l8 c c d d e2',
       'P3 @in1 o3 l4 c e > c', // トーン 3 ノイズ統合 (periodic 連動)
+      'P6 @in1 o2 l4 a f e g', // PSG2 低音域 @IN1 ベース (15 倍周波数テーブル)
       'P4 o2 l4 c c',
       'N1 @wn1 o8 l8 c c g g',
       'N2 @wn1 o10 l16 c c c c',

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { AssemblerException } from '../AssembleResult';
-import { assembleZ80, beepCounterFor, dcsgPeriodFor } from '../Z80Assembler';
+import { assembleZ80, beepCounterFor, dcsgNoiseIntegratePeriodFor, dcsgPeriodFor } from '../Z80Assembler';
 
 function assembleLines(lines: string[]): Uint8Array {
   return assembleZ80(lines.join('\n')).data;
@@ -104,25 +104,30 @@ describe('Z80Assembler', () => {
     const result = assembleZ80(
       'org 0x1200\n'
       + '  dctbl note_dctbl, 0, 127\n'
+      + '  dcntbl note_dcntbl, 0, 127\n'
       + '  beeptbl note_beep_tbl, 0, 127',
     );
     expect(result.origin).toBe(0x1200);
-    expect(result.data.length).toBe(5120);
+    expect(result.data.length).toBe(5376);
     expect(result.labels.get('note_dctbl')).toBe(0x1200);
-    expect(result.labels.get('note_beep_tbl')).toBe(0x1300);
+    expect(result.labels.get('note_dcntbl')).toBe(0x1300);
+    expect(result.labels.get('note_beep_tbl')).toBe(0x1400);
 
     const readWord = (data: Uint8Array, offset: number): number => data[offset] | (data[offset + 1] << 8);
 
     // Data 配列のインデックス = 絶対アドレス (先頭 0x1200 バイトは org パディング)
     const dcOffset = result.labels.get('note_dctbl') as number;
+    const dcnOffset = result.labels.get('note_dcntbl') as number;
     const beepOffset = result.labels.get('note_beep_tbl') as number;
     for (let note = 0; note <= 127; note++) {
       expect(readWord(result.data, dcOffset + note * 2)).toBe(dcsgPeriodFor(note));
+      expect(readWord(result.data, dcnOffset + note * 2)).toBe(dcsgNoiseIntegratePeriodFor(note));
       expect(readWord(result.data, beepOffset + note * 2)).toBe(beepCounterFor(note));
     }
 
-    // A4 (69) の代表値: DCSG period = 253 / 8253 counter = 2034
+    // A4 (69) の代表値: DCSG period = 253 / @IN period = 16 / 8253 counter = 2034
     expect(dcsgPeriodFor(69)).toBe(253);
+    expect(dcsgNoiseIntegratePeriodFor(69)).toBe(16);
     expect(beepCounterFor(69)).toBe(2034);
   });
 

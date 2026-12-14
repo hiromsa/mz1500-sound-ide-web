@@ -30,7 +30,7 @@ describe('DcsgChip', () => {
     const chip = new DcsgChip();
     chip.setNoiseControl(true, 2);
 
-    expect(chip.noiseClock).toBeCloseTo(DcsgChip.ClockHz / 16.0 / 4.0, 3);
+    expect(chip.noiseClock).toBeCloseTo(DcsgChip.ClockHz / 2048.0, 3);
   });
 
   it('clamps registers to valid ranges', () => {
@@ -85,7 +85,16 @@ describe('DcsgChip', () => {
     chip.setTonePeriod(2, 253);
     chip.setNoiseControl(true, 3);
 
-    expect(chip.noiseClock).toBeCloseTo(chip.toneFrequency(2) * 16.0, 3);
+    expect(chip.noiseClock).toBeCloseTo(chip.toneFrequency(2), 3);
+  });
+
+  it('computes @IN integrated period for 15x tone2 frequency', () => {
+    const period = DcsgChip.noiseIntegratePeriodForFrequency(110.0);
+    expect(period).toBe(67);
+    const chip = new DcsgChip();
+    chip.setTonePeriod(2, period);
+    chip.setNoiseControl(false, 3);
+    expect(chip.noiseClock / 15.0).toBeCloseTo(110.0, 0);
   });
 
   it('renders silence while the UI channel gain is muted', () => {
@@ -189,10 +198,8 @@ describe('DcsgChip', () => {
     expect(min).toBeLessThan(-0.2);
   });
 
-  it('runs the white noise LFSR at a long cycle length (16-bit register)', () => {
-    // 実機 SN76489AN は 16bit シフトレジスタ (bit15 挿入)。
-    // 15bit + bit14 挿入ではタップ (0,3) が 63 ステップの短循環になり、
-    // 白噪が「キーン」というトーン (約 890Hz) として聞こえるバグがあった。
+  it('runs the white noise LFSR at a maximal 15-bit cycle length (32767)', () => {
+    // 実機 TI SN76489AN は 15bit シフトレジスタ (bit14 挿入、white = bit0 ^ bit1)。
     const chip = new DcsgChip();
     chip.setNoiseControl(true, 2);
 
@@ -203,11 +210,11 @@ describe('DcsgChip', () => {
       steps++;
     } while (chip.lfsrState !== first && steps <= 70000);
 
-    expect(steps).toBeGreaterThan(30000);
+    expect(steps).toBe(32767);
   });
 
-  it('cycles the periodic noise in 16 steps (16-bit register)', () => {
-    // 周期ノイズ (bit0 パススルー) は 16bit 循環で 16 ステップ周期 (実機準拠)
+  it('cycles the periodic noise in 15 steps (15-bit register)', () => {
+    // 周期ノイズ (bit0 パススルー) は 15bit 循環で 15 ステップ周期 (実機準拠)
     const chip = new DcsgChip();
     chip.setNoiseControl(false, 2);
 
@@ -218,7 +225,7 @@ describe('DcsgChip', () => {
       steps++;
     } while (chip.lfsrState !== first && steps <= 70000);
 
-    expect(steps).toBe(16);
+    expect(steps).toBe(15);
   });
 
   it('attenuates the alias high band of the noise output', () => {
@@ -297,7 +304,7 @@ describe('DcsgChip', () => {
     const low = diffAverage(2);
     const mid = diffAverage(1);
     const high = diffAverage(0);
-    expect(low).toBeGreaterThan(0.05); // 沈んでも無音にはならない
+    expect(low).toBeGreaterThan(0.004); // 沈んでも無音にはならない
     expect(low).toBeLessThan(mid);
     expect(mid).toBeLessThan(high);
   });

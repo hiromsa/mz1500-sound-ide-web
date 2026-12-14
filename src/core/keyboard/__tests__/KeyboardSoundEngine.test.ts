@@ -213,15 +213,25 @@ describe('KeyboardSoundEngine — PSG (DCSG)', () => {
     expect(engine.mixer.chips.psg1.attenuationRegister(0)).toBe(7);
   });
 
-  it('@IN 統合モードは tone2 連動クロックでノイズ ch へ発音を切替える (トーン 3 は無音)', () => {
+  it('@IN 統合モードは tone2 1倍連動クロック (目標音程×15) でノイズ ch へ発音を切替える (トーン 3 は無音)', () => {
     const engine = new KeyboardSoundEngine();
     engine.psgNoteOn(69, { volume: 10, noiseIntegrate: 2 });
 
     const psg1 = engine.mixer.chips.psg1;
     expect(psg1.attenuationRegister(3)).toBe(5); // ノイズ ch へ減衰
     expect(psg1.attenuationRegister(2)).toBe(15); // トーン 3 は無音化
-    expect(psg1.tonePeriodRegister(2)).toBe(253); // tone2 へ音程 (ノイズシフトクロック源)
-    expect(psg1.noiseClock).toBeCloseTo(psg1.toneFrequency(2) * 16.0, 3); // rate 3 = tone2 × 16 連動
+    expect(psg1.tonePeriodRegister(2)).toBe(16); // A4 = 440Hz の 15 倍 (6600Hz) 用 period
+    expect(psg1.noiseClock).toBeCloseTo(psg1.toneFrequency(2), 3); // rate 3 = tone2 1倍連動
+  });
+
+  it('@IN 統合モードでは A2 未満の低音 (o2 e 等) も実機レジスタ範囲内で発音できる', () => {
+    const engine = new KeyboardSoundEngine();
+    engine.psgNoteOn(40, { volume: 12, noiseIntegrate: 1 }); // E2 (~82.4 Hz)
+
+    const psg1 = engine.mixer.chips.psg1;
+    expect(psg1.attenuationRegister(3)).toBe(3);
+    expect(psg1.tonePeriodRegister(2)).toBe(DcsgChip.noiseIntegratePeriodForFrequency(82.406889));
+    expect(psg1.noiseClock / 15.0).toBeCloseTo(82.4, 0);
   });
 
   it('PSG トーンは実機どおり 6 音声 (psg1×3 + psg2×3)。7 音目は最古ボイスを steal', () => {
@@ -328,8 +338,8 @@ describe('KeyboardSoundEngine — ノイズ (DCSG)', () => {
 
     const psg1 = engine.mixer.chips.psg1;
     expect(psg1.attenuationRegister(3)).toBe(5);
-    // rate 2 (Clock/64) = Clock / 16 / 4
-    expect(psg1.noiseClock).toBeCloseTo(DcsgChip.ClockHz / 16.0 / 4, 3);
+    // rate 2 = Clock/2048
+    expect(psg1.noiseClock).toBeCloseTo(DcsgChip.ClockHz / 2048.0, 3);
     expect(engine.activeVoiceCount).toBe(1);
   });
 

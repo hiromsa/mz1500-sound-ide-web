@@ -194,8 +194,8 @@ describe('noise track playback (N1 / N2)', () => {
   });
 
   it('follows the note pitch with the tone-3 integrated periodic noise (@IN1)', () => {
-    // P3 が @IN1 でノイズへ統合されると、P3 の音符音程が tone2 レジスタへ書かれ、
-    // ノイズシフトクロック = 音程 × 16 で駆動される (16 ステップ循環の基本波 = 音程)。
+    // P3 が @IN1 でノイズへ統合されると、P3 の音符音程 × 15 の周期が tone2 レジスタへ書かれ、
+    // ノイズシフトクロック = 音程 × 15 (tone2 1倍連動) で駆動される (15 ステップ循環の基本波 = 音程)。
     // 発音はノイズチャンネルへ切り替わり (減衰 = P3 の音量)、トーン 3 自体は無音化する。
     const data = compileToSong('P3 t120 v12 l4 @IN1 o4 c4 e4 g4 > c4');
 
@@ -223,8 +223,8 @@ describe('noise track playback (N1 / N2)', () => {
       }
     }
 
-    // c4 (427) → e4 (338) → g4 (284) → > c4 (213) の音程変化が tone2 へ反映される
-    expect(tone2Periods).toEqual([427, 338, 284, 213]);
+    // c4 (28) → e4 (22) → g4 (18) → > c4 (13) の 15 倍周波数レジスタ値が tone2 へ反映される
+    expect(tone2Periods).toEqual([28, 22, 18, 13]);
   });
 
   it('follows the note pitch with the tone-3 integrated periodic noise in the Z80Driver engine', () => {
@@ -249,7 +249,41 @@ describe('noise track playback (N1 / N2)', () => {
       }
     }
 
-    expect(tone2Periods).toEqual([427, 338, 284, 213]);
+    expect(tone2Periods).toEqual([28, 22, 18, 13]);
+  });
+
+  it('renders @IN1 bass (o2 a = 110 Hz) at the actual target pitch on both engines', () => {
+    const data = compileToSong('P6 t120 v15 l1 @IN1 o2 a1');
+
+    for (const useDriver of [false, true]) {
+      const chips = new ChipBank();
+      let driver: FrameDriver;
+      if (useDriver) {
+        const playback = new Z80DriverPlayback(chips);
+        playback.play(data, false);
+        driver = playback;
+      } else {
+        driver = new MzsdSequencer(MzsdSong.parse(data), chips, false);
+      }
+
+      // 最初の 1 秒 (60 フレーム × 800 標本 @48kHz) を合成し、立ち上がりゼロクロス数を測定する
+      let prev = 0;
+      let risingCrossings = 0;
+      for (let frame = 0; frame < 60 && !driver.isFinished; frame++) {
+        driver.tick();
+        for (let i = 0; i < 800; i++) {
+          const sample = chips.psg2.renderSample(48000);
+          if (frame >= 5 && prev < 0 && sample >= 0) {
+            risingCrossings++;
+          }
+          prev = sample;
+        }
+      }
+
+      // frame 5..59 = 55/60 秒 ≒ 0.917 秒 × 110 Hz ≒ 100.8 回
+      expect(risingCrossings).toBeGreaterThanOrEqual(96);
+      expect(risingCrossings).toBeLessThanOrEqual(106);
+    }
   });
 
   it('switches to the integrated white noise with @IN2 and releases it with @IN0', () => {

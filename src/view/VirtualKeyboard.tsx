@@ -311,8 +311,10 @@ export function VirtualKeyboard({
   }, [effectivePsgPlacement]);
 
   // DCSG (PSG) 実機レジスタで出せない低音域の鍵盤は無効化する
-  // (トーン周期レジスタ 10bit の下限 = period 1023 ≒ 109.3Hz / A2 未満は実機で発音不可)
-  const isDcsgToneLimited = effectiveEngine === 'psg';
+  // (トーン周期レジスタ 10bit の下限 = period 1023 ≒ 109.3Hz / A2 未満は通常トーン発音不可。
+  //  @IN 統合中は 15 分周により低音域も発音できるため制限を解除する)
+  const isDcsgToneLimited =
+    effectiveEngine === 'psg' && !(isNoiseIntegrateActive && effectiveNoiseIntegrate !== 0);
   const isNotePlayable = (midiNote: number): boolean =>
     !isDcsgToneLimited || midiNote >= DcsgChip.LowestMidiNote;
 
@@ -462,7 +464,7 @@ export function VirtualKeyboard({
       onInsertMmlNote?.(midiNote);
     }
     // DCSG (PSG) 実機レジスタで出せない低音域は発音しない (鍵盤クリック・ドラッグ・タイピング共通)
-    if (effectiveEngine === 'psg' && midiNote < DcsgChip.LowestMidiNote) {
+    if (isDcsgToneLimited && midiNote < DcsgChip.LowestMidiNote) {
       return;
     }
     setPressedNotes(prev => new Set(prev).add(midiNote));
@@ -514,6 +516,7 @@ export function VirtualKeyboard({
   }, [
     isMmlInsertMode,
     onInsertMmlNote,
+    isDcsgToneLimited,
     effectiveEngine,
     effectiveVolume,
     effectiveNoiseType,

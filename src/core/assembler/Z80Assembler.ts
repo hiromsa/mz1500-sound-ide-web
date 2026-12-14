@@ -1,9 +1,11 @@
 /**
  * 簡易 Z80 アセンブラ (2 パス)。MzSD サウンドドライバのビルドに使用する。
  * 対応ディレクティブ: org / equ / db (defb) / dw (defw) /
- * dctbl (DCSG period ノートテーブル) / beeptbl (8253 counter ノートテーブル)。
+ * dctbl (DCSG period ノートテーブル) / dcntbl (@IN ノイズ統合用 DCSG period テーブル) /
+ * beeptbl (8253 counter ノートテーブル)。
  * (移植元: MzSound.DriverAssembler/Assembler/Z80Assembler.cs)
  */
+import { DcsgChip } from '../chips/DcsgChip';
 import { AssemblerException, type AssembleResult } from './AssembleResult';
 import { evaluateExpression } from './ExpressionEvaluator';
 import { parseOperand } from './OperandParser';
@@ -69,7 +71,10 @@ export function assembleZ80(source: string): AssembleResult {
         break;
 
       default: {
-        if ((line.mnemonic === 'dctbl' || line.mnemonic === 'beeptbl') && line.arguments.length >= 1) {
+        if (
+          (line.mnemonic === 'dctbl' || line.mnemonic === 'dcntbl' || line.mnemonic === 'beeptbl')
+          && line.arguments.length >= 1
+        ) {
           // テーブル先頭ラベルを登録
           labels.set(line.arguments[0].toLowerCase(), pc);
         }
@@ -271,6 +276,7 @@ function lineBytes(
       return dataBytes(line, labels, pc, resolveSymbols, true);
 
     case 'dctbl':
+    case 'dcntbl':
     case 'beeptbl':
       return noteTableBytes(line, labels, pc, resolveSymbols);
 
@@ -293,14 +299,14 @@ function lineBytes(
   }
 }
 
-/** dctbl / beeptbl (ノート → 音源レジスタ値テーブル) のバイト列を生成する。 */
+/** dctbl / dcntbl / beeptbl (ノート → 音源レジスタ値テーブル) のバイト列を生成する。 */
 function noteTableBytes(
   line: ParsedLine,
   labels: ReadonlyMap<string, number>,
   pc: number,
   resolveSymbols: boolean,
 ): number[] {
-  if (line.mnemonic !== 'dctbl' && line.mnemonic !== 'beeptbl') {
+  if (line.mnemonic !== 'dctbl' && line.mnemonic !== 'dcntbl' && line.mnemonic !== 'beeptbl') {
     throw new AssemblerException(line.lineNumber, '内部エラー: テーブルディレクティブではありません');
   }
 
@@ -313,7 +319,12 @@ function noteTableBytes(
 
   const output: number[] = [];
   for (let note = min; note <= max; note++) {
-    const value = line.mnemonic === 'dctbl' ? dcsgPeriodFor(note) : beepCounterFor(note);
+    const value =
+      line.mnemonic === 'dctbl'
+        ? dcsgPeriodFor(note)
+        : line.mnemonic === 'dcntbl'
+          ? dcsgNoiseIntegratePeriodFor(note)
+          : beepCounterFor(note);
     output.push(value & 0xff);
     output.push(value >> 8);
   }
@@ -427,6 +438,11 @@ export function noteFrequency(note: number): number {
 export function dcsgPeriodFor(note: number): number {
   const period = Math.round(DcsgClockDivisor / Math.max(1.0, noteFrequency(note))) - 1;
   return Math.min(1023, Math.max(0, period));
+}
+
+/** ノート番号 → @IN (トーン 3 ノイズ統合) 用 DCSG period (15 倍周波数、1-1023)。 */
+export function dcsgNoiseIntegratePeriodFor(note: number): number {
+  return DcsgChip.noiseIntegratePeriodForFrequency(noteFrequency(note));
 }
 
 /** ノート番号 → 8253 カウンタ値 (TrackSequencer.StartNote と同一式)。 */
