@@ -45,7 +45,7 @@ npm install
 
 `main` ブランチへの push で GitHub Actions が lint → test → build を実行し、GitHub Pages へ自動デプロイします (詳細は [`docs/specification/ci_deploy.md`](./docs/specification/ci_deploy.md))。
 
-公開 URL: <https://hiromsa.github.io/mz1500_sound_ide/>
+公開 URL: <https://hiromsa.github.io/mz1500-sound-ide-web/>
 
 ## ライセンス
 

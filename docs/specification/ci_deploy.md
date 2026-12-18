@@ -34,8 +34,8 @@
 2. 切替後は従来の手動デプロイ (`npm run deploy` / `gh-pages -d dist`) は不要。併用はしないこと。
 
 ## 公開 URL
-- `https://hiromsa.github.io/mz1500_sound_ide/`
-  - [`vite.config.ts`](../../vite.config.ts) の `base: '/mz1500_sound_ide/'` と対応。
+- `https://hiromsa.github.io/mz1500-sound-ide-web/`
+  - [`vite.config.ts`](../../vite.config.ts) の `base: '/mz1500-sound-ide-web/'` と対応。
 
 ## 履歴
 | 日付 | 内容 | 状態 |

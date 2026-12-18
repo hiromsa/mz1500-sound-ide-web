@@ -71,8 +71,8 @@ Cline から **MCP (Model Context Protocol)** 経由で Chrome ブラウザを�
 MZ-1500 Sound IDE での典型的な確認手順:
 
 1. **dev サーバー起動**: `npm run dev` (Vite)
-   - `vite.config.ts` に `base: '/mz1500_sound_ide/'` があるため、dev URL は
-     **`http://localhost:5173/mz1500_sound_ide/`** になる点に注意 (ルート直下ではない)。
+   - `vite.config.ts` に `base: '/mz1500-sound-ide-web/'` があるため、dev URL は
+     **`http://localhost:5173/mz1500-sound-ide-web/`** になる点に注意 (ルート直下ではない)。
 2. **ページを開く**: `new_page` または `navigate_page` で上記 URL を開く
 3. **視覚確認**: `take_screenshot` でスクリーンショット取得
 4. **エラー確認**: `list_console_messages` で React の警告・例外・404 を確認
@@ -82,7 +82,7 @@ MZ-1500 Sound IDE での典型的な確認手順:
 ### プロンプト例
 
 ```
-http://localhost:5173/mz1500_sound_ide/ を Chrome で開いて、
+http://localhost:5173/mz1500-sound-ide-web/ を Chrome で開いて、
 コンソールエラーとネットワークエラーを確認してスクリーンショットを見せて
 ```
 
@@ -131,7 +131,7 @@ http://localhost:5173/mz1500_sound_ide/ を Chrome で開いて、
 | サーバーが起動しない / タイムアウト | 初回は npx ダウンロードで時間がかかる。`timeout` を延長するか、一度手動で `npx -y chrome-devtools-mcp@latest --version` を実行してキャッシュさせる |
 | Chrome が見つからない | Chrome 安定版をインストールするか `--channel` / `--executablePath` で明示 |
 | `npx` が見つからないエラー | `command` が `npx` 直指定になっていないか確認 (Windows は `cmd` + `/c npx` 必須) |
-| ページが真っ白 / 404 | `base: '/mz1500_sound_ide/'` の影響。`http://localhost:5173/mz1500_sound_ide/` で開いているか確認 |
+| ページが真っ白 / 404 | `base: '/mz1500-sound-ide-web/'` の影響。`http://localhost:5173/mz1500-sound-ide-web/` で開いているか確認 |
 | MCP ツール実行のたびに止まる | `autoApprove` が空のため承認待ち。慣れたら読み取り系ツールを追加 |
 
 ---

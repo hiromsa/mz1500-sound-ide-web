@@ -317,8 +317,8 @@ function gmWorkbenchDevPlugin(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-  // GitHub Pages (https://hiromsa.github.io/mz1500_sound_ide/) 向けのサブパス設定
-  base: '/mz1500_sound_ide/',
+  // GitHub Pages (https://hiromsa.github.io/mz1500-sound-ide-web/) 向けのサブパス設定
+  base: '/mz1500-sound-ide-web/',
   assetsInclude: ['**/*.wasm'],
   optimizeDeps: {
     exclude: ['tetorica-fm2612'],
